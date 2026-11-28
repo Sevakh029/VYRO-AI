@@ -87,6 +87,7 @@ VALID_MESSAGES = [
             "vehicle_count": 2,
             "mean_speed_mps": 5,
             "stopped_vehicle_count": 0,
+            "mean_waiting_time_s": 2.5,
             "timestamp": UTC_TIMESTAMP,
         },
         MetricsSnapshot,

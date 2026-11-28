@@ -2,12 +2,15 @@
 
 import argparse
 import json
+import math
 import os
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from threading import Event
+from time import monotonic
 from typing import Any
 
 import paho.mqtt.client as mqtt
@@ -18,6 +21,7 @@ from pydantic import ValidationError
 from vyro_backend.schemas import (
     ControllerAck,
     IntersectionState,
+    MetricsSnapshot,
     SignalCommand,
     VehicleState,
 )
@@ -27,7 +31,7 @@ VEHICLE_STATE_TOPIC = "vyro/v1/vehicle/state"
 INTERSECTION_STATE_TOPIC = "vyro/v1/intersection/state"
 COMMAND_TOPIC = "vyro/v1/controller/command"
 ACK_TOPIC = "vyro/v1/controller/ack"
-MQTT_CONNECT_TIMEOUT_SECONDS = 10.0
+METRICS_TOPIC = "vyro/v1/metrics/snapshot"
 
 
 def _load_signals_config(
@@ -100,10 +104,21 @@ class SumoMqttBridge:
         client: mqtt.Client,
         vehicle_type: str = "unknown",
         signals_file: Path | str | None = None,
+        metrics_window_size: int = 60,
+        command_timeout_seconds: float = 30.0,
+        clock: Callable[[], float] = monotonic,
     ) -> None:
+        if not math.isfinite(command_timeout_seconds) or command_timeout_seconds <= 0:
+            raise ValueError("command_timeout_seconds must be finite and greater than zero")
         self.projection = projection
         self.client = client
         self.vehicle_type = vehicle_type
+        self.command_timeout_seconds = command_timeout_seconds
+        self._clock = clock
+        self.metrics_window_size = max(1, metrics_window_size)
+        self._metrics_history: deque[tuple[float, float]] = deque(
+            maxlen=self.metrics_window_size
+        )
         self.connected = False
         self._connection_result = Event()
         self._connection_error: str | None = None
@@ -118,6 +133,9 @@ class SumoMqttBridge:
             self.signal_approach_lanes = {}
         self._traci: Any | None = None
         self._pending_commands: list[bytes] = []
+        self._fixed_programs: dict[str, str] = {}
+        self._last_valid_command_at: dict[str, float] = {}
+        self._commanded_signals: set[str] = set()
 
     def wait_until_connected(self, timeout: float) -> None:
         if not self._connection_result.wait(timeout):
@@ -173,6 +191,15 @@ class SumoMqttBridge:
 
     def set_traci(self, traci: Any) -> None:
         self._traci = traci
+        self._fixed_programs = {
+            signal_id: traci.trafficlight.getProgram(signal_id)
+            for signal_id in self.signals
+        }
+        self._commanded_signals.clear()
+        now = self._clock()
+        self._last_valid_command_at = {
+            signal_id: now for signal_id in self.signals
+        }
 
     def process_pending_commands(self) -> int:
         processed = 0
@@ -221,12 +248,30 @@ class SumoMqttBridge:
             )
 
         traci.trafficlight.setPhase(signal_id, command.phase)
+        self._last_valid_command_at[signal_id] = self._clock()
+        self._commanded_signals.add(signal_id)
         return self._publish_ack(
             command,
             True,
             "phase applied",
             timestamp,
         )
+
+    def enforce_command_timeouts(self, now: float | None = None) -> tuple[str, ...]:
+        if self._traci is None:
+            return ()
+        current_time = self._clock() if now is None else now
+        reverted: list[str] = []
+        for signal_id in tuple(self._commanded_signals):
+            last_command_at = self._last_valid_command_at[signal_id]
+            if current_time - last_command_at < self.command_timeout_seconds:
+                continue
+            fixed_program = self._fixed_programs.get(signal_id)
+            if fixed_program is not None:
+                self._traci.trafficlight.setProgram(signal_id, fixed_program)
+                self._commanded_signals.remove(signal_id)
+                reverted.append(signal_id)
+        return tuple(sorted(reverted))
 
     def _publish_rejection(
         self,
@@ -325,6 +370,68 @@ class SumoMqttBridge:
                 published += 1
         return published
 
+    def publish_metrics(
+        self,
+        traci: Any,
+        timestamp: datetime | None = None,
+    ) -> int:
+        if not self.connected:
+            return 0
+
+        vehicle_ids = traci.vehicle.getIDList()
+        speeds: list[float] = []
+        waiting_times: list[float] = []
+        stopped_vehicle_count = 0
+
+        for vehicle_id in vehicle_ids:
+            speed = max(0.0, float(traci.vehicle.getSpeed(vehicle_id)))
+            speeds.append(speed)
+
+            waiting_api = getattr(traci.vehicle, "getWaitingTime", None)
+            if callable(waiting_api):
+                waiting_time = max(0.0, float(waiting_api(vehicle_id)))
+            else:
+                waiting_api = getattr(traci.vehicle, "getAccumulatedWaitingTime", None)
+                waiting_time = (
+                    max(0.0, float(waiting_api(vehicle_id)))
+                    if callable(waiting_api)
+                    else 0.0
+                )
+            waiting_times.append(waiting_time)
+
+            if speed <= 0.1 or waiting_time > 0.0:
+                stopped_vehicle_count += 1
+
+        current_mean_speed = sum(speeds) / len(speeds) if speeds else 0.0
+        current_mean_waiting = (
+            sum(waiting_times) / len(waiting_times) if waiting_times else 0.0
+        )
+        self._metrics_history.append((current_mean_speed, current_mean_waiting))
+        mean_speed = sum(speed for speed, _ in self._metrics_history) / len(
+            self._metrics_history
+        )
+        mean_waiting = sum(waiting for _, waiting in self._metrics_history) / len(
+            self._metrics_history
+        )
+
+        snapshot = MetricsSnapshot(
+            vehicle_count=len(vehicle_ids),
+            mean_speed_mps=mean_speed,
+            stopped_vehicle_count=stopped_vehicle_count,
+            mean_waiting_time_s=mean_waiting,
+            timestamp=timestamp or utc_now(),
+        )
+        result = self.client.publish(
+            METRICS_TOPIC,
+            snapshot.model_dump_json(),
+            qos=1,
+        )
+        if getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS) == mqtt.MQTT_ERR_SUCCESS:
+            return 1
+        return 0
+
+    publish_metrics_snapshot = publish_metrics
+
 
 def load_network(network_file: Path) -> Any:
     import sumolib
@@ -340,6 +447,12 @@ def main() -> None:
     parser.add_argument("--host", default=os.getenv("MQTT_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.getenv("MQTT_PORT", "1883")))
     parser.add_argument("--step-length", type=float, default=1.0)
+    parser.add_argument(
+        "--command-timeout",
+        type=float,
+        default=float(os.getenv("VYRO_COMMAND_TIMEOUT_SECONDS", "30")),
+        help="seconds without a valid signal command before reverting to fixed-time",
+    )
     parser.add_argument(
         "--signals",
         type=Path,
@@ -358,7 +471,12 @@ def main() -> None:
     import traci
 
     client = mqtt.Client(CallbackAPIVersion.VERSION2, client_id="vyro-sumo-mqtt-bridge")
-    bridge = SumoMqttBridge(projection, client, signals_file=args.signals)
+    bridge = SumoMqttBridge(
+        projection,
+        client,
+        signals_file=args.signals,
+        command_timeout_seconds=args.command_timeout,
+    )
     client.on_connect = bridge.on_connect
     client.on_disconnect = bridge.on_disconnect
     client.on_message = bridge.on_message
@@ -367,13 +485,12 @@ def main() -> None:
     if not username or not password:
         raise RuntimeError("MQTT_USERNAME and MQTT_PASSWORD are required")
     client.username_pw_set(username, password)
-    client.connect(args.host, args.port)
+    client.connect_async(args.host, args.port)
     traci_started = False
     loop_started = False
     try:
         client.loop_start()
         loop_started = True
-        bridge.wait_until_connected(MQTT_CONNECT_TIMEOUT_SECONDS)
         traci.start([
             str(sumo_binary),
             "--net-file", str(args.network),
@@ -386,8 +503,16 @@ def main() -> None:
         while traci.simulation.getMinExpectedNumber() > 0:
             traci.simulationStep()
             bridge.process_pending_commands()
+            reverted_signals = bridge.enforce_command_timeouts()
+            for signal_id in reverted_signals:
+                print(
+                    f"No valid command for {args.command_timeout:g}s; "
+                    f"signal {signal_id} returned to fixed-time program",
+                    flush=True,
+                )
             bridge.publish_positions(traci)
             bridge.publish_intersection_states(traci)
+            bridge.publish_metrics(traci)
     finally:
         try:
             if traci_started:

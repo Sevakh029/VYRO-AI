@@ -78,6 +78,18 @@ Pass `--seed <integer>` to override the config, or `--config path\to\config.json
 to choose another JSON config. The seed deterministically varies synthetic
 demand values around their configured baseline.
 
+Summarize SUMO tripinfo output as a one-row run-level CSV with:
+
+```powershell
+python sim\tripinfo_to_metrics.py sim\output\normal_seed100.tripinfo.xml `
+  --output sim\output\metrics.csv
+```
+
+The CSV columns are `waiting`, `timeLoss`, `duration`, and `arrived`. The first
+three are means over trips with an `arrival` attribute; `arrived` is their
+count. Unfinished trips are excluded from the means; means are blank if no
+trips arrived.
+
 Load the additional file in SUMO with:
 
 ```powershell
@@ -107,6 +119,14 @@ with `sumolib.Net.convertXY2LonLat`. That conversion applies the network's
 `netOffset`, so pass TraCI's network-local x/y directly without adjusting the
 offset again. It does not interpolate bounding boxes or expose hidden simulator
 state.
+
+The bridge also publishes rolling metrics to `vyro/v1/metrics/snapshot`. If no
+valid signal command is received for 30 seconds (configurable with
+`--command-timeout` or `VYRO_COMMAND_TIMEOUT_SECONDS`), a signal changed by a
+valid command returns to the fixed-time program that was active when the bridge
+started. MQTT connection attempts are asynchronous, so SUMO continues on its
+fixed-time programs if the broker is stopped or unavailable; a later reconnect
+resumes command reception.
 
 ```powershell
 $env:SUMO_HOME = "C:\Program Files (x86)\SUMO"

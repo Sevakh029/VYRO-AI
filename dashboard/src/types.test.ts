@@ -76,6 +76,7 @@ describe("WebSocket message validation", () => {
         vehicle_count: 2,
         mean_speed_mps: 8,
         stopped_vehicle_count: 1,
+        mean_waiting_time_s: 3,
       })?.topic,
     ).toBe("vyro/v1/metrics/snapshot");
   });

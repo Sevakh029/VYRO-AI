@@ -71,6 +71,7 @@ export interface MetricsSnapshot extends TimestampFields {
   vehicle_count: number;
   mean_speed_mps: number;
   stopped_vehicle_count: number;
+  mean_waiting_time_s: number;
 }
 
 export interface AuxiliaryTopicMessage {
@@ -250,7 +251,8 @@ function isMetricsSnapshot(
     hasValidTimestampFields(value) &&
     isFiniteNumber(value.vehicle_count) &&
     isFiniteNumber(value.mean_speed_mps) &&
-    isFiniteNumber(value.stopped_vehicle_count)
+    isFiniteNumber(value.stopped_vehicle_count) &&
+    isFiniteNumber(value.mean_waiting_time_s)
   );
 }
 

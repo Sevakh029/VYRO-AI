@@ -127,6 +127,7 @@ def test_invalid_message_is_not_broadcast_or_stored(tmp_path, monkeypatch) -> No
                 "vehicle_count": 4,
                 "mean_speed_mps": 6.5,
                 "stopped_vehicle_count": 1,
+                "mean_waiting_time_s": 4.0,
                 "timestamp": "2026-11-21T10:00:00Z",
             },
         ),

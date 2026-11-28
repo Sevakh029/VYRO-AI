@@ -6,6 +6,7 @@ import pytest
 from vyro_backend.schemas import (
     ControllerAck,
     IntersectionState,
+    MetricsSnapshot,
     SignalCommand,
     VehicleState,
 )
@@ -14,6 +15,7 @@ from sim.sumo_mqtt_bridge import (
     ACK_TOPIC,
     COMMAND_TOPIC,
     INTERSECTION_STATE_TOPIC,
+    METRICS_TOPIC,
     NetworkProjection,
     SumoMqttBridge,
     load_network,
@@ -60,6 +62,24 @@ class FakeTraCI:
     vehicle = FakeVehicleAPI()
 
 
+class FakeMetricsVehicleAPI:
+    speeds = {"moving": 12.0, "stopped": 0.0}
+    waiting = {"moving": 0.0, "stopped": 8.0}
+
+    def getIDList(self) -> tuple[str, str]:
+        return ("moving", "stopped")
+
+    def getSpeed(self, vehicle_id: str) -> float:
+        return self.speeds[vehicle_id]
+
+    def getWaitingTime(self, vehicle_id: str) -> float:
+        return self.waiting[vehicle_id]
+
+
+class FakeMetricsTraCI:
+    vehicle = FakeMetricsVehicleAPI()
+
+
 class FakeLaneAPI:
     counts = {
         "approach_north_0": 2,
@@ -75,6 +95,8 @@ class FakeTrafficLightAPI:
     def __init__(self) -> None:
         self.phase = 0
         self.calls: list[tuple[str, int]] = []
+        self.program = "fixed-time"
+        self.program_calls: list[tuple[str, str]] = []
 
     def getPhase(self, signal_id: str) -> int:
         del signal_id
@@ -83,6 +105,14 @@ class FakeTrafficLightAPI:
     def setPhase(self, signal_id: str, phase_id: int) -> None:
         self.calls.append((signal_id, phase_id))
         self.phase = phase_id
+
+    def getProgram(self, signal_id: str) -> str:
+        del signal_id
+        return self.program
+
+    def setProgram(self, signal_id: str, program_id: str) -> None:
+        self.program_calls.append((signal_id, program_id))
+        self.program = program_id
 
 
 class FakePhaseTraCI:
@@ -176,6 +206,28 @@ def test_bridge_skips_publish_when_disconnected() -> None:
 
     assert bridge.publish_positions(FakeTraCI()) == 0
     assert client.published == []
+
+
+def test_bridge_publishes_rolling_metrics_snapshot() -> None:
+    client = FakeMQTTClient()
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)),
+        client,  # type: ignore[arg-type]
+    )
+    bridge.connected = True
+    timestamp = datetime(2026, 11, 24, 12, tzinfo=UTC)
+
+    assert bridge.publish_metrics(FakeMetricsTraCI(), timestamp) == 1
+
+    topic, payload, qos = client.published[0]
+    snapshot = MetricsSnapshot.model_validate_json(payload)
+    assert topic == METRICS_TOPIC
+    assert qos == 1
+    assert snapshot.vehicle_count == 2
+    assert snapshot.mean_speed_mps == 6.0
+    assert snapshot.stopped_vehicle_count == 1
+    assert snapshot.mean_waiting_time_s == 4.0
+    assert snapshot.timestamp == timestamp
 
 
 def test_paho_v2_connect_callback_sets_connection_state() -> None:
@@ -352,6 +404,48 @@ def test_bridge_applies_valid_phase(tmp_path: Path) -> None:
 
     assert result["applied"] is True
     assert traci.trafficlight.calls == [("signal-1", 1)]
+
+
+def test_bridge_reverts_to_fixed_time_after_broker_stops(
+    tmp_path: Path,
+) -> None:
+    signals_file = tmp_path / "signals.json"
+    signals_file.write_text(
+        '[{"signal_id":"signal-1","valid_phase_indices":[0,1]}]',
+        encoding="utf-8",
+    )
+    client = FakeMQTTClient()
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)),
+        client,  # type: ignore[arg-type]
+        signals_file=signals_file,
+        command_timeout_seconds=5,
+        clock=lambda: 100.0,
+    )
+    traci = FakePhaseTraCI()
+    bridge.set_traci(traci)
+    bridge.connected = True
+    command = SignalCommand(
+        signal_id="signal-1",
+        phase=1,
+        hold_s=5.0,
+        reason="test",
+        ts_utc=datetime(2026, 11, 24, 12, tzinfo=UTC),
+        command_id="command-1",
+    )
+
+    assert bridge.apply_phase_command(traci, command)["applied"] is True
+    assert bridge.enforce_command_timeouts(now=104.9) == ()
+    invalid_command = command.model_copy(update={"phase": 99})
+    assert bridge.apply_phase_command(traci, invalid_command)["applied"] is False
+
+    bridge.on_disconnect(None, None, None, None, None)  # type: ignore[arg-type]
+
+    assert bridge.connected is False
+    assert bridge.enforce_command_timeouts(now=105.1) == ("signal-1",)
+    assert traci.trafficlight.program_calls == [("signal-1", "fixed-time")]
+    assert bridge.enforce_command_timeouts(now=110) == ()
+    assert traci.trafficlight.program_calls == [("signal-1", "fixed-time")]
 
 
 @pytest.mark.parametrize(
