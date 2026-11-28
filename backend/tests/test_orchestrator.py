@@ -151,6 +151,7 @@ def test_controller_action_is_published_with_its_hold_duration() -> None:
     orchestrator = BackendOrchestrator(
         state,
         publisher,
+        signal_configs=safety_configs("signal-1"),
         controller=lambda system_state: [
             ControllerAction(
                 signal_id=system_state.intersection_id,

@@ -51,6 +51,7 @@ describe("deriveKpiSummary", () => {
         vehicle_count: 7,
         mean_speed_mps: 4,
         stopped_vehicle_count: 2,
+        mean_waiting_time_s: 6,
         scenario_label: "weekday",
         seed: 12,
       },

@@ -4,6 +4,8 @@ from vyro_controller.decide import decide
 from vyro_controller.estimator import ProbeVehicle, estimate_queues, estimate_state
 from vyro_controller.pressure import PressureController, phase_pressure, weighted_queue_pressure
 from vyro_controller.safety import (
+    SafetyDecision,
+    SignalSafety,
     allowed_phases,
     apply_safety,
     can_switch,
@@ -11,6 +13,8 @@ from vyro_controller.safety import (
     is_allowed_phase,
     max_wait_exceeded,
     min_green_met,
+    signal_safety_from_dict,
+    validate_action,
     yellow_all_red,
 )
 from vyro_controller.seeds import TEST_SEEDS, TUNING_SEEDS
@@ -39,6 +43,8 @@ __all__ = [
     "PressureController",
     "ProbeVehicle",
     "SignalConfig",
+    "SignalSafety",
+    "SafetyDecision",
     "SystemState",
     "SafetyDecision",
     "SignalSafety",
@@ -60,6 +66,8 @@ __all__ = [
     "parse_signals_config",
     "phase_pressure",
     "read_signals_config",
+    "signal_safety_from_dict",
+    "validate_action",
     "weighted_queue_pressure",
     "yellow_all_red",
 ]

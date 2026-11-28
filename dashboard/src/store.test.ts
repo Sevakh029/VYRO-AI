@@ -238,6 +238,7 @@ describe("dashboard store", () => {
       vehicle_count: vehicleCount,
       mean_speed_mps: 8,
       stopped_vehicle_count: 1,
+      mean_waiting_time_s: 0,
       timestamp: "2026-11-24T12:00:00Z",
     });
     let store = dashboardStoreReducer(createInitialDashboardStore(), {

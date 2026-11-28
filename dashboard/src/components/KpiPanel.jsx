@@ -43,6 +43,7 @@ function KpiPanel({ store, onMockMessage, useMockKpis }) {
         stopped_vehicle_count: Math.floor(
           Math.random() * (vehicleCount + 1),
         ),
+        mean_waiting_time_s: 0,
         timestamp: new Date().toISOString(),
       })
     }, 1000)

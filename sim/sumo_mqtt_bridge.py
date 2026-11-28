@@ -40,8 +40,10 @@ def _load_signals_config(
     if not signals_file.is_file():
         raise FileNotFoundError(f"Signals configuration does not exist: {signals_file}")
     data = json.loads(signals_file.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        data = data.get("signals")
     if not isinstance(data, list):
-        raise ValueError("signals.json must contain a JSON array")
+        raise ValueError("signals.json must contain a signal array")
 
     signals: dict[str, tuple[int, ...]] = {}
     approach_lanes: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -50,6 +52,13 @@ def _load_signals_config(
             raise ValueError("each signals.json record must be a JSON object")
         signal_id = record.get("signal_id")
         valid_indices = record.get("valid_phase_indices")
+        if valid_indices is None:
+            phases = record.get("phases")
+            valid_indices = (
+                [phase.get("phase") for phase in phases if isinstance(phase, dict)]
+                if isinstance(phases, list)
+                else None
+            )
         if not isinstance(signal_id, str) or not signal_id:
             raise ValueError("each signal requires a non-empty signal_id")
         if not isinstance(valid_indices, list):
@@ -137,96 +146,35 @@ class SumoMqttBridge:
         self._last_valid_command_at: dict[str, float] = {}
         self._commanded_signals: set[str] = set()
 
-    @staticmethod
-    def _load_signals(signals_file: Path | None) -> dict[str, dict[str, object]]:
-        if signals_file is None:
-            return {}
-        data = json.loads(signals_file.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or not isinstance(data.get("signals"), list):
-            raise ValueError("signals.json must contain a signals array")
-        result: dict[str, dict[str, object]] = {}
-        for raw in data["signals"]:
-            if not isinstance(raw, dict) or not isinstance(raw.get("signal_id"), str):
-                raise ValueError("invalid signal configuration")
-            result[str(raw["signal_id"])] = raw
-        return result
-
     def attach_traci(self, traci: Any) -> None:
-        self._traci = traci
+        self.set_traci(traci)
 
     def on_command(self, client: mqtt.Client, userdata: object, message: mqtt.MQTTMessage) -> None:
-        del client, userdata
-        try:
-            command = SignalCommand.model_validate_json(bytes(message.payload))
-        except (ValidationError, UnicodeDecodeError, ValueError) as exc:
-            del exc
-            return
-        self.apply_command(command)
+        self.on_message(client, userdata, message)
 
     def apply_command(self, command: SignalCommand) -> ControllerAck:
-        reason = "applied"
-        applied = False
-        config = self._signals.get(command.signal_id)
-        if config is None:
-            reason = "unknown signal_id"
-        else:
-            phases = config.get("phases")
-            valid = isinstance(phases, list) and any(
-                isinstance(phase, dict)
-                and phase.get("phase") == command.phase
-                for phase in phases
-            )
-            if not valid:
-                reason = "phase is not configured for signal"
-            elif self._traci is None:
-                reason = "TraCI bridge is not attached"
-            else:
-                try:
-                    tls_ids = tuple(self._traci.trafficlight.getIDList())
-                    if command.signal_id not in tls_ids:
-                        reason = "signal_id is not present in TraCI"
-                    else:
-                        self._traci.trafficlight.setPhase(command.signal_id, command.phase)
-                        actual_phase = int(
-                            self._traci.trafficlight.getPhase(command.signal_id)
-                        )
-                        if actual_phase != command.phase:
-                            reason = "TraCI did not apply the requested phase"
-                        else:
-                            applied = True
-                            self._last_valid_command[command.signal_id] = time.monotonic()
-                except Exception as exc:
-                    reason = f"TraCI command failed: {type(exc).__name__}"
-                    del exc
-        ack = ControllerAck(
+        result = self.apply_phase_command(self._traci, command) if self._traci else {
+            "applied": False,
+            "reason": "TraCI bridge is not attached",
+            "command_id": command.command_id,
+            "signal_id": command.signal_id,
+            "phase": command.phase,
+            "hold_s": command.hold_s,
+        }
+        return ControllerAck(
             command_id=command.command_id,
             signal_id=command.signal_id,
             phase=command.phase,
             hold_s=command.hold_s,
-            applied=applied,
-            reason=reason,
-            ts_utc=datetime.now(UTC),
+            applied=bool(result["applied"]),
+            reason=str(result["reason"]),
+            ts_utc=utc_now(),
         )
-        if self.connected:
-            self.client.publish(ACK_TOPIC, ack.model_dump_json(), qos=1)
-        return ack
 
     def check_fixed_time_fallback(self, traci: Any) -> int:
-        if traci is None:
-            return 0
-        reverted = 0
-        now = time.monotonic()
-        for signal_id in tuple(traci.trafficlight.getIDList()):
-            last_valid = self._last_valid_command.get(signal_id)
-            if last_valid is not None and now - last_valid <= self.fixed_fallback_s:
-                continue
-            try:
-                traci.trafficlight.setProgram(signal_id, self._fixed_program)
-                self._last_valid_command.pop(signal_id, None)
-                reverted += 1
-            except Exception:
-                continue
-        return reverted
+        if self._traci is None and traci is not None:
+            self.set_traci(traci)
+        return len(self.enforce_command_timeouts())
 
     def wait_until_connected(self, timeout: float) -> None:
         if not self._connection_result.wait(timeout):
@@ -450,6 +398,46 @@ class SumoMqttBridge:
                 phase_id=traci.trafficlight.getPhase(signal_id),
                 time_in_phase_s=traci.trafficlight.getSpentDuration(signal_id),
                 detector_counts=detector_counts,
+                timestamp=current_timestamp,
+            )
+            result = self.client.publish(
+                INTERSECTION_STATE_TOPIC,
+                state.model_dump_json(),
+                qos=1,
+            )
+            if getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS) == mqtt.MQTT_ERR_SUCCESS:
+                published += 1
+        return published
+
+    def publish_intersections(
+        self,
+        traci: Any,
+        timestamp: datetime | None = None,
+    ) -> int:
+        if not self.connected:
+            return 0
+        current_timestamp = timestamp or utc_now()
+        lane_counts: dict[str, int] = {}
+        for vehicle_id in traci.vehicle.getIDList():
+            lane_id = str(traci.vehicle.getLaneID(vehicle_id))
+            lane_counts[lane_id] = lane_counts.get(lane_id, 0) + 1
+
+        published = 0
+        for signal_id in traci.trafficlight.getIDList():
+            controlled_lanes = tuple(
+                dict.fromkeys(
+                    str(lane_id)
+                    for lane_id in traci.trafficlight.getControlledLanes(signal_id)
+                )
+            )
+            state = IntersectionState(
+                intersection_id=signal_id,
+                phase_id=int(traci.trafficlight.getPhase(signal_id)),
+                time_in_phase_s=float(traci.trafficlight.getSpentDuration(signal_id)),
+                detector_counts={
+                    lane_id: lane_counts.get(lane_id, 0)
+                    for lane_id in controlled_lanes
+                },
                 timestamp=current_timestamp,
             )
             result = self.client.publish(

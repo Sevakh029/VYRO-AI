@@ -31,6 +31,7 @@ describe('KpiPanel', () => {
         vehicle_count: 2,
         mean_speed_mps: 4,
         stopped_vehicle_count: 1,
+        mean_waiting_time_s: 0,
       },
       lastUpdated: now - STALE_THRESHOLD_MS - 1,
       stale: false,

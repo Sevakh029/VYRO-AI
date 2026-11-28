@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Protocol
 
+from vyro_controller.safety import SignalSafety, signal_safety_from_dict, validate_action
 from vyro_controller.state import Action as StateAction
 from vyro_controller.state import SystemState
 from vyro_controller.types import Action as ControllerAction
@@ -17,6 +18,60 @@ from .schemas import SignalCommand
 logger = logging.getLogger(__name__)
 
 Action = StateAction | ControllerAction
+
+
+def _legacy_signal_safety_config(raw: dict[str, object]) -> dict[str, object]:
+    signal_id = raw.get("signal_id")
+    raw_phases = raw.get("phases")
+    if not isinstance(signal_id, str) or not isinstance(raw_phases, list):
+        raise ValueError("invalid legacy signal safety configuration")
+
+    phases: list[dict[str, object]] = []
+    yellow_phase: int | None = None
+    all_red_phase: int | None = None
+    for item in raw_phases:
+        if not isinstance(item, dict):
+            raise ValueError(f"signal {signal_id} has an invalid phase")
+        phase = item.get("index")
+        duration = item.get("duration_s")
+        state = item.get("state")
+        if (
+            isinstance(phase, bool)
+            or not isinstance(phase, int)
+            or isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or not math.isfinite(duration)
+            or duration <= 0
+            or not isinstance(state, str)
+        ):
+            raise ValueError(f"signal {signal_id} has invalid phase data")
+        if "G" in state or "g" in state:
+            kind = "green"
+        elif "y" in state or "Y" in state:
+            kind = "yellow"
+            yellow_phase = phase
+        elif "r" in state or "R" in state:
+            kind = "all_red"
+            all_red_phase = phase
+        else:
+            raise ValueError(f"signal {signal_id} phase {phase} has unknown state")
+        phases.append({
+            "phase": phase,
+            "kind": kind,
+            "minimum_green_s": float(duration) if kind != "yellow" else 0.0,
+            "yellow_s": float(duration) if kind == "yellow" else 0.0,
+            "all_red_s": float(duration) if kind == "all_red" else 0.0,
+        })
+
+    if yellow_phase is None or all_red_phase is None:
+        raise ValueError(f"signal {signal_id} must define yellow and all-red phases")
+    return {
+        "signal_id": signal_id,
+        "phases": phases,
+        "yellow_phase": yellow_phase,
+        "all_red_phase": all_red_phase,
+        "max_wait_s": raw.get("max_wait_s", 120.0),
+    }
 
 
 def _hold_current_phase(state: SystemState) -> StateAction:
@@ -87,12 +142,18 @@ class BackendOrchestrator:
             return {}
         with open(path, encoding="utf-8") as config_file:
             document = json.load(config_file)
-        if not isinstance(document, dict) or not isinstance(document.get("signals"), list):
+        if isinstance(document, dict):
+            entries = document.get("signals")
+        else:
+            entries = document
+        if not isinstance(entries, list):
             raise ValueError("trusted signal configuration must contain a signals array")
         configs: dict[str, SignalSafety] = {}
-        for raw in document["signals"]:
+        for raw in entries:
             if not isinstance(raw, dict):
                 raise ValueError("invalid trusted signal configuration")
+            if "yellow_phase" not in raw and isinstance(raw.get("phases"), list):
+                raw = _legacy_signal_safety_config(raw)
             config = signal_safety_from_dict(raw)
             configs[config.signal_id] = config
         return configs
@@ -200,12 +261,43 @@ class BackendOrchestrator:
                 signal_id = action.intersection_id
                 phase = action.phase_id
                 hold_s = getattr(action, "hold_s", self.hold_s)
+                state_action = action
             elif isinstance(action, ControllerAction):
                 signal_id = action.signal_id
                 phase = action.phase
                 hold_s = action.hold_s
+                state_action = StateAction(
+                    intersection_id=signal_id,
+                    phase_id=phase,
+                    reason=action.reason,
+                    timestamp=state.timestamp if state is not None else datetime.now(UTC),
+                    hold_s=hold_s,
+                )
             else:
                 raise TypeError("controller returned an unsupported action type")
+            config = self.signal_configs.get(signal_id)
+            if config is None:
+                logger.error(
+                    "Rejected action because signal %s has no trusted safety config",
+                    signal_id,
+                )
+                return None
+            if state is None:
+                state = SystemState(
+                    intersection_id=signal_id,
+                    phase_id=phase,
+                    time_in_phase_s=0.0,
+                    detector_counts={},
+                    timestamp=state_action.timestamp,
+                )
+            decision = validate_action(state_action, state, config)
+            if not decision.accepted:
+                logger.error(
+                    "Rejected unsafe action for signal %s: %s",
+                    signal_id,
+                    decision.reason,
+                )
+                return None
             if (
                 isinstance(phase, bool)
                 or not isinstance(phase, int)
