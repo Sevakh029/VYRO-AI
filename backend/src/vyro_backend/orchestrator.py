@@ -1,3 +1,4 @@
+import json
 import logging
 import math
 import threading
@@ -47,6 +48,10 @@ class BackendOrchestrator:
         interval_s: float = 1.0,
         max_stale_s: float = 5.0,
         hold_s: float = 15.0,
+        controlled_signal_ids: Iterable[str] | None = None,
+        signal_config_path: str | None = None,
+        decision_logger: Callable[[dict[str, object]], object] | None = None,
+        signal_configs: dict[str, SignalSafety] | None = None,
     ) -> None:
         if interval_s <= 0:
             raise ValueError("interval_s must be positive")
@@ -60,10 +65,48 @@ class BackendOrchestrator:
         self.interval_s = interval_s
         self.max_stale_s = max_stale_s
         self.hold_s = hold_s
+        self.controlled_signal_ids = (
+            frozenset(controlled_signal_ids)
+            if controlled_signal_ids is not None
+            else None
+        )
+        self.signal_configs = (
+            dict(signal_configs)
+            if signal_configs is not None
+            else self._load_signal_configs(signal_config_path)
+        )
+        self.decision_logger = decision_logger
         self._tick_lock = threading.Lock()
         self._thread_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+
+    @staticmethod
+    def _load_signal_configs(path: str | None) -> dict[str, SignalSafety]:
+        if path is None:
+            return {}
+        with open(path, encoding="utf-8") as config_file:
+            document = json.load(config_file)
+        if not isinstance(document, dict) or not isinstance(document.get("signals"), list):
+            raise ValueError("trusted signal configuration must contain a signals array")
+        configs: dict[str, SignalSafety] = {}
+        for raw in document["signals"]:
+            if not isinstance(raw, dict):
+                raise ValueError("invalid trusted signal configuration")
+            config = signal_safety_from_dict(raw)
+            configs[config.signal_id] = config
+        return configs
+
+    def _pressure_per_phase(self, state: SystemState) -> dict[str, float]:
+        total = sum(state.detector_counts.values())
+        config = self.signal_configs.get(state.intersection_id)
+        if config is None:
+            return {str(state.phase_id): float(total)}
+        return {
+            str(phase.phase): float(total)
+            for phase in config.phases
+            if phase.kind == "green"
+        }
 
     def tick(self) -> list[SignalCommand]:
         if not self._tick_lock.acquire(blocking=False):
@@ -78,6 +121,11 @@ class BackendOrchestrator:
                 return commands
 
             for intersection_id, intersection in sorted(intersections.items()):
+                if (
+                    self.controlled_signal_ids is not None
+                    and intersection_id not in self.controlled_signal_ids
+                ):
+                    continue
                 stale_s = (now - intersection.timestamp).total_seconds()
                 if stale_s < 0 or stale_s > self.max_stale_s:
                     logger.warning(
@@ -88,6 +136,7 @@ class BackendOrchestrator:
                     continue
 
                 state = intersection_to_state(intersection)
+                action_decisions: list[dict[str, object]] = []
                 try:
                     decisions = self.controller(state)
                 except Exception:
@@ -102,9 +151,35 @@ class BackendOrchestrator:
                     else decisions
                 )
                 for action in action_items:
-                    command = self._publish_action(action)
+                    action_decisions.append({
+                        "action": {
+                            "intersection_id": getattr(action, "intersection_id", None),
+                            "phase_id": getattr(action, "phase_id", None),
+                            "hold_s": getattr(action, "hold_s", None),
+                            "reason": getattr(action, "reason", None),
+                        },
+                        "safety": "pending",
+                    })
+                    command = self._publish_action(action, state)
                     if command is not None:
                         commands.append(command)
+                    else:
+                        action_decisions[-1]["safety"] = "rejected"
+                if self.decision_logger is not None:
+                    try:
+                        self.decision_logger({
+                            "signal_id": intersection_id,
+                            "timestamp": now.astimezone(UTC).isoformat(),
+                            "state_phase": state.phase_id,
+                            "time_in_phase_s": state.time_in_phase_s,
+                            "pressure_per_phase": self._pressure_per_phase(state),
+                            "decisions": action_decisions,
+                        })
+                    except Exception:
+                        logger.exception(
+                            "Failed to log controller decision for %s",
+                            intersection_id,
+                        )
             return commands
         finally:
             self._tick_lock.release()
@@ -115,7 +190,11 @@ class BackendOrchestrator:
     def run_once(self) -> list[SignalCommand]:
         return self.tick()
 
-    def _publish_action(self, action: Action) -> SignalCommand | None:
+    def _publish_action(
+        self,
+        action: Action,
+        state: SystemState | None = None,
+    ) -> SignalCommand | None:
         try:
             if isinstance(action, StateAction):
                 signal_id = action.intersection_id

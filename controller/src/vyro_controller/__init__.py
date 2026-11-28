@@ -40,6 +40,8 @@ __all__ = [
     "ProbeVehicle",
     "SignalConfig",
     "SystemState",
+    "SafetyDecision",
+    "SignalSafety",
     "TEST_SEEDS",
     "TUNING_SEEDS",
     "WebsterPlan",

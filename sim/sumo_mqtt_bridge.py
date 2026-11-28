@@ -137,6 +137,97 @@ class SumoMqttBridge:
         self._last_valid_command_at: dict[str, float] = {}
         self._commanded_signals: set[str] = set()
 
+    @staticmethod
+    def _load_signals(signals_file: Path | None) -> dict[str, dict[str, object]]:
+        if signals_file is None:
+            return {}
+        data = json.loads(signals_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("signals"), list):
+            raise ValueError("signals.json must contain a signals array")
+        result: dict[str, dict[str, object]] = {}
+        for raw in data["signals"]:
+            if not isinstance(raw, dict) or not isinstance(raw.get("signal_id"), str):
+                raise ValueError("invalid signal configuration")
+            result[str(raw["signal_id"])] = raw
+        return result
+
+    def attach_traci(self, traci: Any) -> None:
+        self._traci = traci
+
+    def on_command(self, client: mqtt.Client, userdata: object, message: mqtt.MQTTMessage) -> None:
+        del client, userdata
+        try:
+            command = SignalCommand.model_validate_json(bytes(message.payload))
+        except (ValidationError, UnicodeDecodeError, ValueError) as exc:
+            del exc
+            return
+        self.apply_command(command)
+
+    def apply_command(self, command: SignalCommand) -> ControllerAck:
+        reason = "applied"
+        applied = False
+        config = self._signals.get(command.signal_id)
+        if config is None:
+            reason = "unknown signal_id"
+        else:
+            phases = config.get("phases")
+            valid = isinstance(phases, list) and any(
+                isinstance(phase, dict)
+                and phase.get("phase") == command.phase
+                for phase in phases
+            )
+            if not valid:
+                reason = "phase is not configured for signal"
+            elif self._traci is None:
+                reason = "TraCI bridge is not attached"
+            else:
+                try:
+                    tls_ids = tuple(self._traci.trafficlight.getIDList())
+                    if command.signal_id not in tls_ids:
+                        reason = "signal_id is not present in TraCI"
+                    else:
+                        self._traci.trafficlight.setPhase(command.signal_id, command.phase)
+                        actual_phase = int(
+                            self._traci.trafficlight.getPhase(command.signal_id)
+                        )
+                        if actual_phase != command.phase:
+                            reason = "TraCI did not apply the requested phase"
+                        else:
+                            applied = True
+                            self._last_valid_command[command.signal_id] = time.monotonic()
+                except Exception as exc:
+                    reason = f"TraCI command failed: {type(exc).__name__}"
+                    del exc
+        ack = ControllerAck(
+            command_id=command.command_id,
+            signal_id=command.signal_id,
+            phase=command.phase,
+            hold_s=command.hold_s,
+            applied=applied,
+            reason=reason,
+            ts_utc=datetime.now(UTC),
+        )
+        if self.connected:
+            self.client.publish(ACK_TOPIC, ack.model_dump_json(), qos=1)
+        return ack
+
+    def check_fixed_time_fallback(self, traci: Any) -> int:
+        if traci is None:
+            return 0
+        reverted = 0
+        now = time.monotonic()
+        for signal_id in tuple(traci.trafficlight.getIDList()):
+            last_valid = self._last_valid_command.get(signal_id)
+            if last_valid is not None and now - last_valid <= self.fixed_fallback_s:
+                continue
+            try:
+                traci.trafficlight.setProgram(signal_id, self._fixed_program)
+                self._last_valid_command.pop(signal_id, None)
+                reverted += 1
+            except Exception:
+                continue
+        return reverted
+
     def wait_until_connected(self, timeout: float) -> None:
         if not self._connection_result.wait(timeout):
             raise TimeoutError("Timed out waiting for the MQTT broker connection")
