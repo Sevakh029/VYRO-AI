@@ -132,14 +132,10 @@ class SumoMqttBridge:
         self._connection_result = Event()
         self._connection_error: str | None = None
         if signals_file is None:
-            signals_file = Path(__file__).resolve().parents[1] / "signals.json"
-        try:
-            self.signals, self.signal_approach_lanes = _load_signals_config(
-                Path(signals_file)
-            )
-        except FileNotFoundError:
-            self.signals = {}
-            self.signal_approach_lanes = {}
+            signals_file = Path(__file__).resolve().with_name("signals.json")
+        self.signals, self.signal_approach_lanes = _load_signals_config(
+            Path(signals_file)
+        )
         self._traci: Any | None = None
         self._pending_commands: list[bytes] = []
         self._fixed_programs: dict[str, str] = {}

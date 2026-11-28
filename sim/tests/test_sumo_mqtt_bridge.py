@@ -208,6 +208,26 @@ def test_bridge_skips_publish_when_disconnected() -> None:
     assert client.published == []
 
 
+def test_bridge_loads_default_signals_configuration() -> None:
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)),
+        FakeMQTTClient(),  # type: ignore[arg-type]
+    )
+
+    assert bridge.signals["11144080253"] == (0,)
+
+
+def test_bridge_reports_missing_signals_configuration(tmp_path: Path) -> None:
+    missing_signals_file = tmp_path / "missing-signals.json"
+
+    with pytest.raises(FileNotFoundError, match="Signals configuration does not exist"):
+        SumoMqttBridge(
+            NetworkProjection(lambda x, y: (44.492, 40.206)),
+            FakeMQTTClient(),  # type: ignore[arg-type]
+            signals_file=missing_signals_file,
+        )
+
+
 def test_bridge_publishes_rolling_metrics_snapshot() -> None:
     client = FakeMQTTClient()
     bridge = SumoMqttBridge(

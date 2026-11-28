@@ -136,8 +136,8 @@ python sim\sumo_mqtt_bridge.py `
 ```
 
 The bridge subscribes to `vyro/v1/controller/command` and validates each
-`intersection_id`/`phase_id` pair against `sim/signals.json` before calling
-TraCI `setPhase`. Invalid or unknown signals publish an acknowledgement with
+`signal_id`/`phase` pair against `sim/signals.json` before calling TraCI
+`setPhase`. Invalid or unknown signals publish an acknowledgement with
 `applied=false` and never call TraCI. Use `--signals path\to\signals.json` to
 override the default configuration.
 
@@ -171,9 +171,30 @@ python sim\sumo_mqtt_bridge.py `
   sim\output\normal_seed23.rou.xml
 ```
 
-The bridge waits for a successful MQTT connection before starting SUMO; a
-broker connection failure is reported rather than silently dropping the first
-vehicle states. The route file and SUMO run outputs are ignored by Git.
+MQTT connection attempts are asynchronous; SUMO continues on its fixed-time
+programs if the broker is unavailable, and command reception resumes after a
+reconnect. The route file and SUMO run outputs are ignored by Git.
+
+### Live one-signal command/ack test
+
+With a local MQTT broker running, verify the complete backend command ->
+bridge -> TraCI phase application -> backend acknowledgement path against the
+canonical network:
+
+```powershell
+$env:SUMO_HOME = "C:\Program Files (x86)\SUMO"
+$env:MQTT_HOST = "127.0.0.1"
+$env:MQTT_PORT = "1883"
+$env:VYRO_RUN_MQTT_E2E = "1"
+python -m pytest sim\tests\test_sumo_mqtt_control_e2e.py -q
+```
+
+Set `MQTT_USERNAME` and `MQTT_PASSWORD` together if the broker requires
+authentication. The test uses an empty route set and commands only a phase
+listed in `sim/signals.json`; the default signal is
+`11144080253` (currently valid phase 0). Override the signal with
+`VYRO_MQTT_E2E_SIGNAL` only if it exists in both the network and signal config.
+The test is skipped unless explicitly enabled.
 
 The dashboard's `yerevan_network.geojson` is exported from this same canonical
 network with:
