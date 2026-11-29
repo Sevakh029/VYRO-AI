@@ -215,6 +215,27 @@ def test_schema_version_defaults_to_0_2_and_accepts_explicit_value() -> None:
     assert explicit.schema_version == "0.2"
 
 
+def test_intersection_state_accepts_canonical_names_and_serializes_them() -> None:
+    state = IntersectionState.model_validate(
+        {
+            "signal_id": "signal-1",
+            "phase": 2,
+            "time_in_phase_s": 15.5,
+            "detector_counts": {"approach_north": 4},
+            "ts_utc": UTC_TIMESTAMP,
+        }
+    )
+
+    payload = state.model_dump(by_alias=True)
+
+    assert state.intersection_id == "signal-1"
+    assert state.phase_id == 2
+    assert state.timestamp.isoformat() == "2026-11-20T10:00:00+00:00"
+    assert payload["signal_id"] == "signal-1"
+    assert payload["phase"] == 2
+    assert payload["ts_utc"].tzinfo is not None
+
+
 @pytest.mark.parametrize(
     ("model", "example_name"),
     [

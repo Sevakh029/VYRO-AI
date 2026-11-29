@@ -6,10 +6,12 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Protocol
 
+from vyro_controller.decide import decide
 from vyro_controller.safety import SignalSafety, signal_safety_from_dict, validate_action
 from vyro_controller.state import Action as StateAction
 from vyro_controller.state import SystemState
 from vyro_controller.types import Action as ControllerAction
+from vyro_controller.types import parse_signals_config
 
 from .adapters import intersection_to_state
 from .in_memory_state import InMemoryTrafficState
@@ -84,6 +86,32 @@ def _hold_current_phase(state: SystemState) -> StateAction:
     )
 
 
+def _pressure_configs_from_safety(
+    signal_configs: dict[str, SignalSafety],
+) -> dict[str, object]:
+    signals: dict[str, object] = {}
+    for signal_id, config in signal_configs.items():
+        green_phases = [
+            phase.phase for phase in config.phases if phase.kind == "green"
+        ]
+        phases: dict[str, object] = {}
+        for phase in config.phases:
+            phases[str(phase.phase)] = {
+                "min_green_s": phase.minimum_green_s,
+                "yellow_s": phase.yellow_s,
+                "all_red_s": phase.all_red_s,
+                "allowed_next": (
+                    [candidate for candidate in green_phases if candidate != phase.phase]
+                    if phase.kind == "green"
+                    else [config.all_red_phase]
+                    if phase.kind == "yellow"
+                    else None
+                ),
+            }
+        signals[signal_id] = {"phases": phases}
+    return {"signals": signals}
+
+
 class CommandPublisher(Protocol):
     def publish(
         self,
@@ -130,6 +158,11 @@ class BackendOrchestrator:
             if signal_configs is not None
             else self._load_signal_configs(signal_config_path)
         )
+        if controller is _hold_current_phase and self.signal_configs:
+            pressure_configs = parse_signals_config(
+                _pressure_configs_from_safety(self.signal_configs)
+            )
+            self.controller = lambda state: decide(state, pressure_configs)
         self.decision_logger = decision_logger
         self._tick_lock = threading.Lock()
         self._thread_lock = threading.Lock()

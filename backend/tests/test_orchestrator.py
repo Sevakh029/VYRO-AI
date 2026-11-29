@@ -170,6 +170,72 @@ def test_controller_action_is_published_with_its_hold_duration() -> None:
     assert publisher.commands[0].hold_s == 12.0
 
 
+def test_default_controller_runs_real_decide_for_one_configured_signal(monkeypatch) -> None:
+    state = InMemoryTrafficState()
+    state.receive_intersection(
+        IntersectionState(
+            intersection_id="signal-1",
+            phase_id=0,
+            time_in_phase_s=30,
+            detector_counts={"north": 1, "east": 8},
+            timestamp=datetime.now(UTC),
+        )
+    )
+    publisher = FakePublisher()
+    logged = []
+    config = signal_safety_from_dict(
+        {
+            "signal_id": "signal-1",
+            "phases": [
+                {"phase": 0, "kind": "green", "minimum_green_s": 10, "yellow_s": 4, "all_red_s": 5},
+                {"phase": 1, "kind": "green", "minimum_green_s": 10, "yellow_s": 4, "all_red_s": 5},
+                {"phase": 2, "kind": "yellow", "minimum_green_s": 4, "yellow_s": 4, "all_red_s": 0},
+                {
+                    "phase": 3,
+                    "kind": "all_red",
+                    "minimum_green_s": 5,
+                    "yellow_s": 0,
+                    "all_red_s": 5,
+                },
+            ],
+            "yellow_phase": 2,
+            "all_red_phase": 3,
+            "max_wait_s": 120,
+        }
+    )
+    calls = []
+
+    def fake_decide(state, pressure_configs):
+        calls.append((state, pressure_configs))
+        return [
+            Action(
+                intersection_id="signal-1",
+                phase_id=2,
+                reason="queue_pressure",
+                timestamp=state.timestamp,
+            )
+        ]
+
+    monkeypatch.setattr("vyro_backend.orchestrator.decide", fake_decide)
+    orchestrator = BackendOrchestrator(
+        state,
+        publisher,
+        signal_configs={"signal-1": config},
+        decision_logger=logged.append,
+        controlled_signal_ids=("signal-1",),
+    )
+
+    commands = orchestrator.tick_once()
+
+    assert len(commands) == 1
+    assert publisher.commands[0].phase == 2
+    assert publisher.commands[0].reason == "queue_pressure"
+    assert len(calls) == 1
+    assert len(logged) == 1
+    assert logged[0]["pressure_per_phase"] == {"0": 9.0, "1": 9.0}
+    assert logged[0]["decisions"][0]["action"]["phase_id"] == 2
+
+
 def test_controller_exception_is_logged_and_tick_continues() -> None:
     state = InMemoryTrafficState()
     add_intersection(state)
