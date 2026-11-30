@@ -10,6 +10,31 @@ Detailed task-by-task files, tests, commands, and evidence:
 - [D03.01–D03.13 task status](./status_D03.md)
 - [D04.01–D04.13 task status](./status_D04.md)
 
+## Remediation status
+
+The December 3/4 remediation register is
+[D03_13_defect_register.md](./D03_13_defect_register.md).
+
+Resolved in the remediation branch:
+
+- phase/approach pressure traceability and the explicit `libsumo` ground-truth
+  import guard;
+- `arrival=-1` and missing-trip rejection;
+- network-bounds and realistic-speed vehicle validation;
+- reset behavior;
+- per-signal status, road-speed classification/legend, and focused tests;
+- seed terminology reconciliation;
+- command publish-failure, timeout, acknowledgement, duplicate, and SQLite status
+  reconciliation.
+
+Remains unresolved:
+
+- the heavy scenario did not drain and is blocked by invalid/no-valid-route
+  warnings and backlog;
+- Docker Desktop/WSL administrator setup remains blocked, so Compose startup and
+  Docker M1 acceptance remain unexecuted;
+- no live Docker five-minute all-signal run or broker-kill run is claimed.
+
 The downloadable evidence archive is a local session artifact, not committed to
 the repository. Attach it to the eventual GitHub review manually if desired.
 Its live backend log has local MQTT username strings redacted; `.env` and

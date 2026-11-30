@@ -5,15 +5,34 @@ from collections import deque
 
 from .schemas import VehicleState
 
+YEREVAN_NETWORK_BOUNDS = {
+    "min_latitude": 40.193496,
+    "max_latitude": 40.216283,
+    "min_longitude": 44.480780,
+    "max_longitude": 44.503251,
+}
+MAX_REALISTIC_VEHICLE_SPEED_MPS = 83.333333333
+
 
 def validate_vehicle_state(state: VehicleState) -> bool:
     if not math.isfinite(state.latitude) or not math.isfinite(state.longitude):
         return False
-    if not math.isfinite(state.speed_mps) or state.speed_mps < 0:
+    if (
+        not math.isfinite(state.speed_mps)
+        or state.speed_mps < 0
+        or state.speed_mps > MAX_REALISTIC_VEHICLE_SPEED_MPS
+    ):
         return False
     if not -90 <= state.latitude <= 90 or not -180 <= state.longitude <= 180:
         return False
-    return True
+    return (
+        YEREVAN_NETWORK_BOUNDS["min_latitude"]
+        <= state.latitude
+        <= YEREVAN_NETWORK_BOUNDS["max_latitude"]
+        and YEREVAN_NETWORK_BOUNDS["min_longitude"]
+        <= state.longitude
+        <= YEREVAN_NETWORK_BOUNDS["max_longitude"]
+    )
 
 
 class RateLimiter:

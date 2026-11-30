@@ -15,6 +15,7 @@ class PhaseSafety:
     minimum_green_s: float
     yellow_s: float
     all_red_s: float
+    detector_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,15 @@ def signal_safety_from_dict(raw: Mapping[str, object]) -> SignalSafety:
         ):
             raise ValueError(f"signal {signal_id} phase {phase} has invalid timing")
         minimum, yellow, all_red = (float(value) for value in values)
-        phases.append(PhaseSafety(phase, kind, minimum, yellow, all_red))
+        detector_value = item.get("detectors", item.get("detector_ids", []))
+        detector_ids = (
+            tuple(str(detector) for detector in detector_value)
+            if isinstance(detector_value, (list, tuple))
+            else ()
+        )
+        phases.append(
+            PhaseSafety(phase, kind, minimum, yellow, all_red, detector_ids)
+        )
     if len({phase.phase for phase in phases}) != len(phases):
         raise ValueError(f"signal {signal_id} has duplicate phase indices")
 

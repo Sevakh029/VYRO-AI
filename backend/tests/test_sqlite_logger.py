@@ -171,8 +171,8 @@ def test_message_handler_logs_before_validation_and_preserves_messages(tmp_path)
     valid = json.dumps(
         {
             "vehicle_id": "vehicle-1",
-            "latitude": 40.18,
-            "longitude": 44.51,
+            "latitude": 40.20,
+            "longitude": 44.49,
             "speed_mps": 12.5,
             "timestamp": UTC_TIMESTAMP.isoformat(),
         }
@@ -374,3 +374,25 @@ def test_rejected_acknowledgement_is_stored_separately(tmp_path) -> None:
 
     logger.close()
     assert row == ("command-rejected", 0, "invalid phase")
+
+
+def test_timeout_status_is_persisted_with_command_id(tmp_path) -> None:
+    database = tmp_path / "status.db"
+    logger = SQLiteMessageLogger(database)
+
+    record_id = logger.log_acknowledgement_status({
+        "command_id": "command-timeout",
+        "status": "timeout",
+        "reason": "acknowledgment timeout",
+        "signal_id": "signal-1",
+        "topic": "vyro/v1/controller/ack",
+    })
+
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT command_id, status, reason FROM acknowledgement_statuses WHERE id = ?",
+            (record_id,),
+        ).fetchone()
+
+    logger.close()
+    assert row == ("command-timeout", "timeout", "acknowledgment timeout")

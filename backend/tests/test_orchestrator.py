@@ -4,7 +4,7 @@ from vyro_backend.in_memory_state import InMemoryTrafficState
 from vyro_backend.orchestrator import BackendOrchestrator
 from vyro_backend.schemas import IntersectionState
 from vyro_controller.safety import signal_safety_from_dict
-from vyro_controller.state import Action
+from vyro_controller.state import Action, SystemState
 from vyro_controller.types import Action as ControllerAction
 
 
@@ -234,6 +234,58 @@ def test_default_controller_runs_real_decide_for_one_configured_signal(monkeypat
     assert len(logged) == 1
     assert logged[0]["pressure_per_phase"] == {"0": 9.0, "1": 9.0}
     assert logged[0]["decisions"][0]["action"]["phase_id"] == 2
+
+
+def test_logged_pressure_is_phase_specific_not_total_aggregate() -> None:
+    state = InMemoryTrafficState()
+    config = signal_safety_from_dict(
+        {
+            "signal_id": "signal-1",
+            "phases": [
+                {
+                    "phase": 0,
+                    "kind": "green",
+                    "minimum_green_s": 10,
+                    "yellow_s": 4,
+                    "all_red_s": 5,
+                    "detectors": ["north"],
+                },
+                {
+                    "phase": 1,
+                    "kind": "green",
+                    "minimum_green_s": 10,
+                    "yellow_s": 4,
+                    "all_red_s": 5,
+                    "detectors": ["east"],
+                },
+                {"phase": 2, "kind": "yellow", "minimum_green_s": 4, "yellow_s": 4, "all_red_s": 0},
+                {
+                    "phase": 3,
+                    "kind": "all_red",
+                    "minimum_green_s": 5,
+                    "yellow_s": 0,
+                    "all_red_s": 5,
+                },
+            ],
+            "yellow_phase": 2,
+            "all_red_phase": 3,
+            "max_wait_s": 120,
+        }
+    )
+    orchestrator = BackendOrchestrator(
+        state,
+        FakePublisher(),
+        signal_configs={"signal-1": config},
+    )
+    system_state = SystemState(
+        "signal-1",
+        0,
+        10,
+        {"north": 8, "east": 2},
+        datetime.now(UTC),
+    )
+
+    assert orchestrator._pressure_per_phase(system_state) == {"0": 8.0, "1": 2.0}
 
 
 def test_controller_exception_is_logged_and_tick_continues() -> None:

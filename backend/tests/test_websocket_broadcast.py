@@ -24,8 +24,8 @@ def test_valid_message_reaches_multiple_websocket_clients(tmp_path, monkeypatch)
     monkeypatch.setattr(logger, "_initialized", False)
     message = {
         "vehicle_id": "ws-vehicle-1",
-        "latitude": 40.18,
-        "longitude": 44.51,
+        "latitude": 40.20,
+        "longitude": 44.49,
         "speed_mps": 12.5,
         "heading_deg": 0.0,
         "timestamp": "2026-11-21T10:00:00Z",
@@ -68,15 +68,15 @@ def test_invalid_message_is_not_broadcast_or_stored(tmp_path, monkeypatch) -> No
     invalid = {
         "vehicle_id": "ws-vehicle-invalid",
         "latitude": 91,
-        "longitude": 44.51,
+        "longitude": 44.49,
         "speed_mps": 12.5,
         "heading_deg": 0.0,
         "timestamp": "2026-11-21T10:00:00Z",
     }
     valid = {
         "vehicle_id": "ws-vehicle-valid",
-        "latitude": 40.18,
-        "longitude": 44.51,
+        "latitude": 40.20,
+        "longitude": 44.49,
         "speed_mps": 12.5,
         "heading_deg": 0.0,
         "timestamp": "2026-11-21T10:00:00Z",
@@ -150,8 +150,14 @@ def test_ack_and_metrics_topics_are_broadcast_with_topic(
             )
             logger.flush(timeout=5)
 
-            assert websocket.receive_json() == {
-                **message,
-                "schema_version": "0.2",
-                "topic": topic,
-            }
+            received = websocket.receive_json()
+            if topic == "vyro/v1/controller/ack":
+                assert received["status"] == "unknown"
+                assert received["topic"] == topic
+                assert received["ack"]["command_id"] == message["command_id"]
+            else:
+                assert received == {
+                    **message,
+                    "schema_version": "0.2",
+                    "topic": topic,
+                }

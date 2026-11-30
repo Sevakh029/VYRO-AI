@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from vyro_controller.seeds import TEST_SEEDS
+from vyro_controller.seeds import TUNING_SEEDS
 
 try:
     from .headless_runner import run_headless, write_metrics
@@ -39,6 +41,26 @@ def is_worktree_clean(root: Path) -> bool:
     return not result.stdout.strip()
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def dependency_versions() -> dict[str, str]:
+    from importlib.metadata import PackageNotFoundError, version
+
+    versions: dict[str, str] = {"python": sys.version.split()[0]}
+    for package in ("paho-mqtt", "pydantic", "sumolib", "traci", "pytest", "ruff"):
+        try:
+            versions[package] = version(package)
+        except PackageNotFoundError:
+            versions[package] = "not-installed"
+    return versions
+
+
 def _relative_path(path: Path, root: Path) -> Path:
     try:
         return path.resolve().relative_to(root.resolve())
@@ -63,8 +85,8 @@ def run_experiment(
         raise ValueError("policy must be fixed or vyro")
     if scenario not in {"normal", "heavy"}:
         raise ValueError("scenario must be normal or heavy")
-    if seed not in TEST_SEEDS:
-        raise ValueError("experiments may use TEST_SEEDS only")
+    if seed not in TUNING_SEEDS:
+        raise ValueError("experiments may use TUNING_SEEDS only")
 
     run_id = f"{scenario}_{policy}_seed{seed}"
     run_dir = output_dir / run_id
@@ -90,6 +112,23 @@ def run_experiment(
         "end_s": end_s,
         "git_revision": git_revision(root),
         "git_worktree_clean": is_worktree_clean(root),
+        "dependency_versions": dependency_versions(),
+        "input_sha256": {
+            "network": sha256_file(network_file),
+            "signals": sha256_file(signals_file),
+            "routes": sha256_file(routes_file),
+            "additional_files": (
+                sha256_file(additional_files)
+                if additional_files is not None
+                else None
+            ),
+        },
+        "rerun_command": (
+            f'python sim/experiment_runner.py --policy {policy} '
+            f'--scenario {scenario} --seed {seed} --end {end_s} '
+            f'--routes "{_relative_path(routes_file, root).as_posix()}" '
+            f'--output "<output-directory>"'
+        ),
         "network": str(_relative_path(network_file, root)),
         "signals": str(_relative_path(signals_file, root)),
         "routes": str(_relative_path(routes_file, root)),

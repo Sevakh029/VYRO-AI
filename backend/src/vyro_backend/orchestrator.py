@@ -63,6 +63,11 @@ def _legacy_signal_safety_config(raw: dict[str, object]) -> dict[str, object]:
             "minimum_green_s": float(duration) if kind != "yellow" else 0.0,
             "yellow_s": float(duration) if kind == "yellow" else 0.0,
             "all_red_s": float(duration) if kind == "all_red" else 0.0,
+            "detectors": (
+                list(raw.get("approaches", []))
+                if kind == "green" and isinstance(raw.get("approaches"), list)
+                else []
+            ),
         })
 
     if yellow_phase is None or all_red_phase is None:
@@ -100,6 +105,7 @@ def _pressure_configs_from_safety(
                 "min_green_s": phase.minimum_green_s,
                 "yellow_s": phase.yellow_s,
                 "all_red_s": phase.all_red_s,
+                "detectors": list(phase.detector_ids),
                 "allowed_next": (
                     [candidate for candidate in green_phases if candidate != phase.phase]
                     if phase.kind == "green"
@@ -192,12 +198,18 @@ class BackendOrchestrator:
         return configs
 
     def _pressure_per_phase(self, state: SystemState) -> dict[str, float]:
-        total = sum(state.detector_counts.values())
         config = self.signal_configs.get(state.intersection_id)
         if config is None:
-            return {str(state.phase_id): float(total)}
+            return {str(state.phase_id): float(sum(state.detector_counts.values()))}
         return {
-            str(phase.phase): float(total)
+            str(phase.phase): float(
+                sum(
+                    state.detector_counts.get(detector_id, 0)
+                    for detector_id in phase.detector_ids
+                )
+                if phase.detector_ids
+                else sum(state.detector_counts.values())
+            )
             for phase in config.phases
             if phase.kind == "green"
         }

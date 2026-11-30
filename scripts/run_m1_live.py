@@ -86,6 +86,34 @@ def _acknowledged_signals(database: Path) -> set[str]:
     return {str(row[0]) for row in rows}
 
 
+def _reconcile_healthy_commands(database: Path) -> dict[str, object]:
+    if not database.is_file():
+        return {"published": 0, "acknowledged": 0, "missing": [], "publish_failures": 0}
+    with sqlite3.connect(database, timeout=1) as connection:
+        published = connection.execute(
+            "SELECT command_id, signal_id FROM published_commands"
+        ).fetchall()
+        acknowledgements = connection.execute(
+            "SELECT DISTINCT command_id FROM received_acknowledgments"
+        ).fetchall()
+        publish_failures = connection.execute(
+            "SELECT COUNT(*) FROM acknowledgement_statuses "
+            "WHERE status = 'publish_failed'"
+        ).fetchone()[0]
+    acknowledged_ids = {str(row[0]) for row in acknowledgements}
+    missing = [
+        {"command_id": str(command_id), "signal_id": str(signal_id)}
+        for command_id, signal_id in published
+        if str(command_id) not in acknowledged_ids
+    ]
+    return {
+        "published": len(published),
+        "acknowledged": len(acknowledged_ids),
+        "missing": missing,
+        "publish_failures": int(publish_failures),
+    }
+
+
 def _terminate(process: subprocess.Popen[bytes] | None) -> None:
     if process is None or process.poll() is not None:
         return
@@ -263,6 +291,18 @@ def main() -> None:
             missing = sorted(expected_signals - _acknowledged_signals(database))
             raise RuntimeError(f"no applied acknowledgement for signals: {missing}")
 
+        reconciliation = _reconcile_healthy_commands(database)
+        if reconciliation["publish_failures"]:
+            raise RuntimeError(
+                f"unexpected publication failures during healthy operation: "
+                f"{reconciliation['publish_failures']}"
+            )
+        if reconciliation["missing"]:
+            raise RuntimeError(
+                f"command lifecycle did not reconcile during healthy operation: "
+                f"{reconciliation['missing']}"
+            )
+
         kill_at = live_started_at + args.broker_kill_after
         while time.monotonic() < kill_at:
             if processes["bridge"].poll() is not None:
@@ -297,6 +337,7 @@ def main() -> None:
             "broker_killed_after_seconds": args.broker_kill_after,
             "signals": sorted(expected_signals),
             "applied_acknowledged_signals": sorted(acknowledged),
+            "healthy_command_reconciliation": reconciliation,
             "fallback_signals": sorted(fallback_signals),
             "database": str(database),
             "logs": {name: str(output / f"{name}.log") for name in logs},

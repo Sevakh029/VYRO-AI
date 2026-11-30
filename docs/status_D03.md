@@ -234,3 +234,24 @@ bundle.
    and SQLite timeout-status persistence in the live test.
 6. File issue IDs for the live-run gaps if the plan’s issue-tracking criterion
    is to be considered complete.
+
+## Remediation update
+
+- Phase configuration was cross-checked against `sim/net/yerevan_v0.net.xml`. All nine
+  actual programs contain only green phase 0 and yellow/all-red phases; no legitimate
+  alternative green phase was omitted. Phase-pressure logging now uses relevant
+  approach detectors rather than a signal-wide aggregate.
+- `libsumo` was added explicitly to the controller import-boundary test.
+- Heavy-trip validation now rejects missing arrivals and `arrival=-1`.
+- The heavy scenario was rerun with teleportation explicitly disabled. It remains
+  blocked: 676 loaded, 512 inserted, 398 running, 164 waiting, 114 ended, with 150
+  invalid-route/no-valid-route warnings.
+- Vehicle validation now enforces a 300 km/h speed ceiling and the Yerevan network
+  geofence.
+- Per-signal status and road-speed legend/color classification are implemented and
+  tested.
+- Scenario reset clears runtime vehicles, intersections, and commands.
+- Command publication failures, acknowledgements, rejections, duplicates, unknown
+  acknowledgements, and timeouts publish and persist lifecycle statuses.
+
+See [D03_13_defect_register.md](./D03_13_defect_register.md).

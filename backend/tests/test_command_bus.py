@@ -202,3 +202,35 @@ def test_delayed_acknowledgement_after_timeout_is_recorded() -> None:
     assert bus.acknowledge(ack)
     assert bus.statuses[command.command_id]["status"] == "delayed_applied"
     bus.close()
+
+
+def test_timeout_status_includes_command_id_for_persistence() -> None:
+    statuses = []
+    bus = CommandBus(lambda command: None, timeout_s=0.01, status_callback=statuses.append)
+    command = bus.publish("signal-1", 1, 15, "pressure")
+    time.sleep(0.03)
+
+    assert bus.statuses[command.command_id]["status"] == "timeout"
+    assert statuses[-1]["command_id"] == command.command_id
+    bus.close()
+
+
+def test_publication_failure_status_is_published_without_acknowledgement() -> None:
+    statuses = []
+
+    def failing_publisher(command: SignalCommand) -> object:
+        del command
+        raise OSError("broker unavailable")
+
+    bus = CommandBus(
+        failing_publisher,
+        timeout_s=0.1,
+        status_callback=statuses.append,
+    )
+    with pytest.raises(OSError, match="broker unavailable"):
+        bus.publish("signal-1", 1, 15, "pressure")
+
+    assert statuses[-1]["status"] == "publish_failed"
+    assert "command_id" in statuses[-1]
+    assert all("ack" not in status for status in statuses)
+    bus.close()

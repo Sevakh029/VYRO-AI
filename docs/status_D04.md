@@ -258,5 +258,21 @@ docker compose up -d --build
 docker compose ps
 ```
 
+## Remediation update
+
+- Docker was rechecked after remediation. The Linux engine API still returned
+  HTTP 500, so no Compose service health or Docker M1 run is claimed.
+- Genuine fixed and VYRO libsumo reruns for seeds 100–102 were created under
+  `sim/output/d04-remediation-experiment/`. Each fixed/VYRO pair used the same
+  route file for that seed.
+- Seed terminology was reconciled with the approved MVP plan: tuning seeds are
+  100–109 and held-out/final-test seeds 1000–1019 remain untouched.
+- `scripts/run_m1_live.py` now requires all configured signals to have applied
+  acknowledgements and reconciles published commands against acknowledgements
+  during healthy operation before broker loss. Publication failures are rejected
+  in that gate; broker-loss timeout/fallback is checked separately.
+- D04.08, D04.13, M1 completion, tags, push, merge, and release declaration
+  remain blocked until Docker/WSL setup succeeds.
+
 The Compose stack and health checks must pass before D04.08/D04.13 can be
 closed. Do not tag v0.2 or declare M1 complete while that gate is blocked.

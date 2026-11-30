@@ -315,9 +315,13 @@ class SQLiteMessageLogger:
         self.initialize()
         ack = status.get("ack")
         command_id = (
-            str(ack.get("command_id"))
-            if isinstance(ack, dict) and ack.get("command_id") is not None
-            else None
+            str(status.get("command_id"))
+            if status.get("command_id") is not None
+            else (
+                str(ack.get("command_id"))
+                if isinstance(ack, dict) and ack.get("command_id") is not None
+                else None
+            )
         )
         try:
             with sqlite3.connect(self.database_path) as connection:

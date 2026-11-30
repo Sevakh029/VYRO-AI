@@ -109,8 +109,12 @@ class CommandBus:
                 self._published_at.pop(command.command_id, None)
                 self.statuses[command.command_id] = {
                     "status": "publish_failed",
+                    "command_id": command.command_id,
+                    "signal_id": command.signal_id,
                     "reason": str(exc),
+                    "topic": "vyro/v1/controller/ack",
                 }
+            self._publish_status(self.statuses[command.command_id])
             logger.error("Command %s publication failed: %s", command.command_id, exc)
             raise
         if self.command_logger is not None:
@@ -149,6 +153,7 @@ class CommandBus:
                 }
                 self.statuses[ack.command_id] = status
                 logger.warning("Received duplicate acknowledgment %s", ack.command_id)
+                self._publish_status(status)
                 return False
             self._seen_ack_ids.add(ack.command_id)
             command = self.pending.pop(ack.command_id, None)
@@ -171,6 +176,7 @@ class CommandBus:
                 }
                 self.statuses[ack.command_id] = delayed_status
                 logger.info("Received delayed acknowledgment %s", ack.command_id)
+                self._publish_status(delayed_status)
                 return ack.applied
             self.statuses[ack.command_id] = {
                 "status": "unknown",
@@ -179,6 +185,7 @@ class CommandBus:
                 "topic": "vyro/v1/controller/ack",
             }
             logger.warning("Received unmatched acknowledgment %s", ack.command_id)
+            self._publish_status(self.statuses[ack.command_id])
             return False
         prior_status = self.statuses.get(ack.command_id)
         if (
@@ -197,6 +204,10 @@ class CommandBus:
                 ack.command_id,
                 command.command_id,
             )
+            mismatch_status = self.statuses[ack.command_id]
+            mismatch_status["command_id"] = ack.command_id
+            mismatch_status["signal_id"] = ack.signal_id
+            self._publish_status(mismatch_status)
             return False
         status = "applied" if ack.applied else "rejected"
         if prior_status is not None and prior_status.get("status") == "timeout":
@@ -213,6 +224,10 @@ class CommandBus:
             status,
             ack.signal_id,
         )
+        terminal_status = self.statuses[ack.command_id]
+        terminal_status.setdefault("command_id", ack.command_id)
+        terminal_status.setdefault("signal_id", ack.signal_id)
+        self._publish_status(terminal_status)
         return ack.applied
 
     def _fallback(self, command_id: str) -> None:
@@ -224,6 +239,7 @@ class CommandBus:
                 self.statuses[command_id] = {
                     "status": "timeout",
                     "reason": "acknowledgment timeout",
+                    "command_id": command_id,
                     "signal_id": command.signal_id,
                     "topic": "vyro/v1/controller/ack",
                 }

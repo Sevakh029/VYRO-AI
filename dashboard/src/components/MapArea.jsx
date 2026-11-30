@@ -3,11 +3,13 @@ import { CircleMarker, GeoJSON, MapContainer, Popup, TileLayer } from 'react-lea
 import { SignalMarker } from './SignalMarker'
 import { getSignalId } from './signalId'
 import { generateMockIntersectionStates } from '../mockSignals'
+import { getRoadSpeedStyle } from './roadSpeed'
 
 const CENTER = [40.20408, 44.49249]
 let clockNow = Date.now()
 let clockTimer
 const clockSubscribers = new Set()
+
 
 function getClockSnapshot() {
   return clockNow
@@ -126,7 +128,7 @@ function MapArea({
           {roads.features.length > 0 && (
             <GeoJSON
               data={roads}
-              style={{ color: '#3ecfb8', weight: 5, opacity: 0.8 }}
+              style={getRoadSpeedStyle}
             />
           )}
           {signals.map((feature, index) => (
@@ -154,6 +156,12 @@ function MapArea({
             </CircleMarker>
           ))}
         </MapContainer>
+      </div>
+      <div className="road-speed-legend" aria-label="Road speed legend">
+        <span><i className="legend-swatch free" /> Free (&gt;= 8 m/s)</span>
+        <span><i className="legend-swatch moderate" /> Moderate (3–8 m/s)</span>
+        <span><i className="legend-swatch congested" /> Congested (&lt; 3 m/s)</span>
+        <span><i className="legend-swatch missing" /> Missing observation</span>
       </div>
       <p className="map-note">
         Road and signal positions are from the selected OpenStreetMap candidate;{' '}

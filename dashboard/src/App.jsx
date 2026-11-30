@@ -6,6 +6,7 @@ import NetworkActivity from './components/NetworkActivity'
 import { CommandAckPanel } from './components/CommandAckPanel'
 import DemoControls from './components/DemoControls'
 import ComparisonPanel from './components/ComparisonPanel'
+import { PerSignalPanel } from './components/PerSignalPanel'
 import { useWebSocket } from './useWebSocket'
 import './App.css'
 
@@ -66,6 +67,10 @@ function App() {
             import.meta.env.VITE_USE_MOCK_COMMANDS === 'true' &&
             !store.hasLiveCommandData
           }
+        />
+        <PerSignalPanel
+          intersections={store.intersections}
+          history={store.commandHistory}
         />
         <ComparisonPanel />
       </main>

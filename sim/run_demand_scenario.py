@@ -39,12 +39,18 @@ def validate_completed_run(summary_file: Path, tripinfo_file: Path) -> tuple[int
         )
 
     tripinfos = ET.parse(tripinfo_file).getroot()
-    if len(tripinfos) != loaded or any("arrival" not in trip.attrib for trip in tripinfos):
-        raise RuntimeError("tripinfo output contains unfinished or missing trips")
-    last_arrival = max(
-        (float(trip.attrib["arrival"]) for trip in tripinfos),
-        default=0.0,
-    )
+    if len(tripinfos) != loaded:
+        raise RuntimeError("tripinfo output contains missing trips")
+    arrival_values: list[float] = []
+    for trip in tripinfos:
+        arrival_text = trip.attrib.get("arrival")
+        if arrival_text is None:
+            raise RuntimeError("tripinfo output contains unfinished or missing trips")
+        arrival = float(arrival_text)
+        if arrival < 0:
+            raise RuntimeError("tripinfo output contains unfinished trips with arrival=-1")
+        arrival_values.append(arrival)
+    last_arrival = max(arrival_values, default=0.0)
     return loaded, last_arrival
 
 

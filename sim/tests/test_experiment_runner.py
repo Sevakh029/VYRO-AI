@@ -54,12 +54,12 @@ def test_experiment_rejects_tuning_seeds(tmp_path: Path) -> None:
             signals_file=root / "sim" / "signals.json",
             policy="fixed",
             scenario="normal",
-            seed=1,
+            seed=500,
             end_s=1800,
             output_dir=tmp_path,
         )
     except ValueError as exc:
-        assert "TEST_SEEDS" in str(exc)
+        assert "TUNING_SEEDS" in str(exc)
     else:
         raise AssertionError("tuning seed was accepted for a test experiment")
 
