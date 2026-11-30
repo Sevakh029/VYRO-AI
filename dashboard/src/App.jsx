@@ -4,6 +4,8 @@ import KpiPanel from './components/KpiPanel'
 import MapArea from './components/MapArea'
 import NetworkActivity from './components/NetworkActivity'
 import { CommandAckPanel } from './components/CommandAckPanel'
+import DemoControls from './components/DemoControls'
+import ComparisonPanel from './components/ComparisonPanel'
 import { useWebSocket } from './useWebSocket'
 import './App.css'
 
@@ -30,6 +32,7 @@ function App() {
     <div className="dashboard">
       <Header status={{ label: connectionStatus, tone: status === 'open' ? 'ok' : 'alert' }} />
       <main className="dashboard-main">
+        <DemoControls />
         <KpiPanel
           store={store}
           onMockMessage={ingestMockMessage}
@@ -64,6 +67,7 @@ function App() {
             !store.hasLiveCommandData
           }
         />
+        <ComparisonPanel />
       </main>
     </div>
   )

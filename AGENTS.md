@@ -43,6 +43,8 @@ Use the `vyro/v1/#` namespace and JSON UTF-8 payloads.
 - Tests use pytest. Controller tests must use the reserved seed constants.
 - Reserved seeds live in `controller/src/vyro_controller/seeds.py`: `TUNING_SEEDS` is
   `(1, 2, 3, 4, 5)` and `TEST_SEEDS` is `tuple(range(100, 110))`. They must remain disjoint.
+- `HELD_OUT_SEEDS` is `tuple(range(1000, 1020))`; it is not for tuning, demo selection,
+  or evaluation until the final experiment after MVP freeze.
 - Keep one feature per branch and add the focused tests with it.
 - Commits must not contain secrets, credentials, generated result files, or virtual environments.
 

@@ -43,15 +43,15 @@ class InMemoryTrafficState:
         with self._lock:
             return {
                 "vehicles": {
-                    key: value.model_dump(mode="json")
+                    key: value.model_dump(mode="json", by_alias=True)
                     for key, value in self._vehicles.items()
                 },
                 "intersections": {
-                    key: value.model_dump(mode="json")
+                    key: value.model_dump(mode="json", by_alias=True)
                     for key, value in self._intersections.items()
                 },
                 "commands": {
-                    key: value.model_dump(mode="json")
+                    key: value.model_dump(mode="json", by_alias=True)
                     for key, value in self._commands.items()
                 },
                 "scenario": self._scenario.model_dump(mode="json"),

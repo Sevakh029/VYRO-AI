@@ -206,7 +206,7 @@ class SQLiteMessageLogger:
     def log_command(self, command: SignalCommand) -> int:
         self.initialize()
         published_at = datetime.now(UTC)
-        payload = command.model_dump_json().encode("utf-8")
+        payload = command.model_dump_json(by_alias=True).encode("utf-8")
         try:
             with sqlite3.connect(self.database_path) as connection:
                 connection.execute("PRAGMA busy_timeout = 5000")
@@ -245,7 +245,7 @@ class SQLiteMessageLogger:
     def log_acknowledgement(self, ack: ControllerAck) -> int:
         self.initialize()
         received_at = datetime.now(UTC)
-        payload = ack.model_dump_json().encode("utf-8")
+        payload = ack.model_dump_json(by_alias=True).encode("utf-8")
         try:
             with sqlite3.connect(self.database_path) as connection:
                 connection.execute("PRAGMA busy_timeout = 5000")

@@ -126,7 +126,7 @@ class FakeVehicleGenerator:
                 result = self.publish_path.publish(
                     lambda state=state: self._client.publish(
                         VEHICLE_STATE_TOPIC,
-                        state.model_dump_json(),
+                        state.model_dump_json(by_alias=True),
                         qos=1,
                     )
                 )

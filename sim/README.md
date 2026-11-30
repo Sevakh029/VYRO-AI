@@ -149,6 +149,12 @@ Run a repeatable, synthetic normal-demand scenario with a chosen seed:
 python sim\run_demand_scenario.py --seed 23
 ```
 
+Run the heavy synthetic profile with:
+
+```powershell
+python sim\run_demand_scenario.py --seed 23 --scenario heavy
+```
+
 The scenario generates one trip every two seconds for 900 seconds, using the
 seed for both route generation and SUMO. It disables teleporting and allows a
 further 900 seconds for vehicles to clear. The runner fails if vehicles remain,

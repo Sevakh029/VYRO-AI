@@ -74,6 +74,8 @@ Use the reserved controller seeds from
 - `TUNING_SEEDS = (1, 2, 3, 4, 5)` for tuning only.
 - `TEST_SEEDS = (100, 101, 102, 103, 104, 105, 106, 107, 108, 109)` for tests
   and held-out evaluation.
+  `HELD_OUT_SEEDS = tuple(range(1000, 1020))` is reserved for the post-MVP
+  final experiment and must not be used for tuning or demo selection.
 
 The sets must remain disjoint. Never tune on test seeds or report evaluation
 results as held-out results if those seeds were used for tuning. Record the
@@ -88,8 +90,7 @@ behavior. A change that removes, renames, or changes the meaning or requiredness
 of a field is breaking and requires an explicitly coordinated versioned
 migration; it is not an additive change.
 
-The current backend v0.2 command and acknowledgement models still use
-`intersection_id`, `phase_id`, and `timestamp`, and the command model does not
-yet include `hold_s`. The advisory publisher also currently emits a per-vehicle,
-unversioned topic. Those implementations do not yet conform to the baseline
-above; align them before claiming wire-contract conformance.
+The backend accepts legacy `intersection_id`, `phase_id`, and `timestamp`
+fields for compatibility. Publishers and WebSocket payloads emit the canonical
+`signal_id`, `phase`, and `ts_utc` names. The shared advisory topic
+`vyro/v1/vehicle/advisory` is used for all vehicle advisories.

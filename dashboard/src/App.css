@@ -54,6 +54,58 @@
   gap: 16px;
 }
 
+.demo-controls {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.demo-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-transform: uppercase;
+}
+
+.demo-controls select,
+.demo-controls input,
+.demo-controls button {
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 7px 10px;
+}
+
+.demo-controls button {
+  cursor: pointer;
+  text-transform: none;
+}
+
+.demo-status,
+.demo-error {
+  font-size: 13px;
+  padding-bottom: 8px;
+}
+
+.demo-error {
+  color: #f28b82;
+}
+
+.comparison-panel {
+  overflow: hidden;
+}
+
+.comparison-empty {
+  padding: 16px;
+  color: var(--text-muted);
+}
+
 .kpi-panel {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

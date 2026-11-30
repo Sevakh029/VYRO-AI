@@ -109,7 +109,7 @@ class MQTTMessageHandler:
         ):
             self.acknowledgement_handler.receive(topic, payload)
 
-        message_data = message.model_dump(mode="json")
+        message_data = message.model_dump(mode="json", by_alias=True)
         if self.traffic_state is not None:
             if isinstance(message, VehicleState):
                 self.traffic_state.receive_vehicle(message)

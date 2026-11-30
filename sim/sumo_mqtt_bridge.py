@@ -334,7 +334,7 @@ class SumoMqttBridge:
             ts_utc=timestamp or utc_now(),
         )
         if self.connected:
-            self.client.publish(ACK_TOPIC, ack.model_dump_json(), qos=1)
+            self.client.publish(ACK_TOPIC,             ack.model_dump_json(by_alias=True), qos=1)
         return {
             "command_id": command_id,
             "signal_id": command.signal_id,
@@ -365,7 +365,7 @@ class SumoMqttBridge:
             )
             result = self.client.publish(
                 VEHICLE_STATE_TOPIC,
-                state.model_dump_json(),
+                state.model_dump_json(by_alias=True),
                 qos=1,
             )
             if getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS) == mqtt.MQTT_ERR_SUCCESS:
@@ -398,7 +398,7 @@ class SumoMqttBridge:
             )
             result = self.client.publish(
                 INTERSECTION_STATE_TOPIC,
-                state.model_dump_json(),
+                state.model_dump_json(by_alias=True),
                 qos=1,
             )
             if getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS) == mqtt.MQTT_ERR_SUCCESS:
@@ -438,7 +438,7 @@ class SumoMqttBridge:
             )
             result = self.client.publish(
                 INTERSECTION_STATE_TOPIC,
-                state.model_dump_json(),
+                state.model_dump_json(by_alias=True),
                 qos=1,
             )
             if getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS) == mqtt.MQTT_ERR_SUCCESS:
@@ -498,7 +498,7 @@ class SumoMqttBridge:
         )
         result = self.client.publish(
             METRICS_TOPIC,
-            snapshot.model_dump_json(),
+            snapshot.model_dump_json(by_alias=True),
             qos=1,
         )
         if getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS) == mqtt.MQTT_ERR_SUCCESS:

@@ -128,6 +128,23 @@ Public schemas use `schema_version: "0.2"` for the current additive v0.2 set.
 The SQLite message log is stored at `VYRO_SQLITE_DB_PATH`; Docker uses
 `/app/data/vyro_messages.db`.
 
+## MVP demo scripts
+
+After configuring `.env` and `SUMO_HOME`, start the Docker services:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start_mvp.ps1
+```
+
+The start script launches the Docker broker/backend, generates the normal
+synthetic route file, starts the SUMO bridge and starts the dashboard. Verify
+the process independently with:
+
+```powershell
+python scripts\smoke_mvp.py
+python scripts\archive_results.py results\mvp
+```
+
 ## Dashboard
 
 ```bash

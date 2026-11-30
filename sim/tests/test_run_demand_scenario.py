@@ -3,7 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from sim.run_demand_scenario import validate_completed_run
+from sim.run_demand_scenario import SCENARIOS, validate_completed_run
+
+
+def test_scenario_periods_are_explicit() -> None:
+    assert SCENARIOS == {"normal": 2.0, "heavy": 1.333}
 
 
 def _write_summary(path: Path, **attributes: int) -> None:

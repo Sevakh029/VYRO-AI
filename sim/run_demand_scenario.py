@@ -8,8 +8,11 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 DEMAND_DURATION_SECONDS = 900
-DEMAND_PERIOD_SECONDS = 2.0
 DRAIN_TIMEOUT_SECONDS = 900
+SCENARIOS = {
+    "normal": 2.0,
+    "heavy": 1.333,
+}
 
 
 def validate_completed_run(summary_file: Path, tripinfo_file: Path) -> tuple[int, float]:
@@ -49,6 +52,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, required=True, help="reproducible demand seed")
     parser.add_argument(
+        "--scenario",
+        choices=tuple(SCENARIOS),
+        default="normal",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path(__file__).resolve().parent / "output",
@@ -68,7 +76,8 @@ def main() -> None:
 
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    prefix = f"normal_seed{args.seed}"
+    demand_period_seconds = SCENARIOS[args.scenario]
+    prefix = f"{args.scenario}_seed{args.seed}"
     route_file = output_dir / f"{prefix}.rou.xml"
     error_log = output_dir / f"{prefix}.routing.log"
     summary_file = output_dir / f"{prefix}.summary.xml"
@@ -87,7 +96,7 @@ def main() -> None:
             "--end",
             str(DEMAND_DURATION_SECONDS),
             "--period",
-            str(DEMAND_PERIOD_SECONDS),
+            str(demand_period_seconds),
             "--seed",
             str(args.seed),
             "--min-distance",
@@ -129,7 +138,7 @@ def main() -> None:
 
     trip_count, final_time = validate_completed_run(summary_file, tripinfo_file)
     print(
-        f"Completed seed {args.seed}: {trip_count} trips, "
+        f"Completed {args.scenario} seed {args.seed}: {trip_count} trips, "
         f"{DEMAND_DURATION_SECONDS}s demand, drained by {final_time:g}s; "
         "0 teleports and 0 collisions."
     )

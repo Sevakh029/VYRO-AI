@@ -26,7 +26,11 @@ class MQTTCommandPublisher:
 
     def __call__(self, command: SignalCommand) -> object:
         try:
-            result = self.bridge.publish(COMMAND_TOPIC, command.model_dump_json(), qos=1)
+            result = self.bridge.publish(
+                COMMAND_TOPIC,
+                command.model_dump_json(by_alias=True),
+                qos=1,
+            )
         except Exception as exc:
             logger.exception("Failed to publish MQTT command %s", command.command_id)
             raise RuntimeError("MQTT command publication failed") from exc
@@ -140,7 +144,7 @@ class CommandBus:
                 status = {
                     "status": "duplicate",
                     "reason": "duplicate acknowledgement ignored",
-                    "ack": ack.model_dump(mode="json"),
+                    "ack": ack.model_dump(mode="json", by_alias=True),
                     "topic": "vyro/v1/controller/ack",
                 }
                 self.statuses[ack.command_id] = status
@@ -162,7 +166,7 @@ class CommandBus:
                 delayed_status = {
                     "status": status,
                     "reason": ack.reason,
-                    "ack": ack.model_dump(mode="json"),
+                    "ack": ack.model_dump(mode="json", by_alias=True),
                     "topic": "vyro/v1/controller/ack",
                 }
                 self.statuses[ack.command_id] = delayed_status
@@ -171,7 +175,7 @@ class CommandBus:
             self.statuses[ack.command_id] = {
                 "status": "unknown",
                 "reason": "acknowledgment has no matching pending command",
-                "ack": ack.model_dump(mode="json"),
+                "ack": ack.model_dump(mode="json", by_alias=True),
                 "topic": "vyro/v1/controller/ack",
             }
             logger.warning("Received unmatched acknowledgment %s", ack.command_id)
@@ -185,7 +189,7 @@ class CommandBus:
             self.statuses[ack.command_id] = {
                 "status": "rejected",
                 "reason": "acknowledgment fields do not match the command",
-                "ack": ack.model_dump(mode="json"),
+                "ack": ack.model_dump(mode="json", by_alias=True),
                 "topic": "vyro/v1/controller/ack",
             }
             logger.error(
@@ -200,7 +204,7 @@ class CommandBus:
         self.statuses[ack.command_id] = {
             "status": status,
             "reason": ack.reason,
-            "ack": ack.model_dump(mode="json"),
+            "ack": ack.model_dump(mode="json", by_alias=True),
             "topic": "vyro/v1/controller/ack",
         }
         logger.info(

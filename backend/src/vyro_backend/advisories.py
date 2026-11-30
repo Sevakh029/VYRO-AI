@@ -28,6 +28,6 @@ class AdvisoryPublisher:
     def publish(self, advisory: VehicleAdvisory) -> object:
         return self.publisher.publish(
             advisory_topic(advisory.vehicle_id),
-            advisory.model_dump_json(),
+            advisory.model_dump_json(by_alias=True),
             qos=1,
         )
