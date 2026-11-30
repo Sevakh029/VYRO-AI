@@ -61,6 +61,11 @@ def main() -> None:
         type=Path,
         default=Path(__file__).resolve().parent / "output",
     )
+    parser.add_argument(
+        "--additional-files",
+        type=Path,
+        help="optional SUMO additional file such as the Webster fixed-time plan",
+    )
     args = parser.parse_args()
 
     sumo_home_value = os.getenv("SUMO_HOME")
@@ -73,6 +78,10 @@ def main() -> None:
     for required_file in (sumo_binary, random_trips, network_file):
         if not required_file.is_file():
             raise FileNotFoundError(f"Required SUMO input does not exist: {required_file}")
+    if args.additional_files is not None and not args.additional_files.is_file():
+        raise FileNotFoundError(
+            f"SUMO additional file does not exist: {args.additional_files}"
+        )
 
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -111,30 +120,30 @@ def main() -> None:
         cwd=output_dir,
     )
 
-    subprocess.run(
-        [
-            str(sumo_binary),
-            "--net-file",
-            str(network_file),
-            "--route-files",
-            str(route_file),
-            "--seed",
-            str(args.seed),
-            "--end",
-            str(DEMAND_DURATION_SECONDS + DRAIN_TIMEOUT_SECONDS),
-            "--time-to-teleport",
-            "-1",
-            "--summary-output",
-            str(summary_file),
-            "--tripinfo-output",
-            str(tripinfo_file),
-            "--tripinfo-output.write-unfinished",
-            "--no-step-log",
-            "true",
-            "--duration-log.statistics",
-        ],
-        check=True,
-    )
+    sumo_command = [
+        str(sumo_binary),
+        "--net-file",
+        str(network_file),
+        "--route-files",
+        str(route_file),
+        "--seed",
+        str(args.seed),
+        "--end",
+        str(DEMAND_DURATION_SECONDS + DRAIN_TIMEOUT_SECONDS),
+        "--time-to-teleport",
+        "-1",
+        "--summary-output",
+        str(summary_file),
+        "--tripinfo-output",
+        str(tripinfo_file),
+        "--tripinfo-output.write-unfinished",
+        "--no-step-log",
+        "true",
+        "--duration-log.statistics",
+    ]
+    if args.additional_files is not None:
+        sumo_command.extend(["--additional-files", str(args.additional_files.resolve())])
+    subprocess.run(sumo_command, check=True)
 
     trip_count, final_time = validate_completed_run(summary_file, tripinfo_file)
     print(

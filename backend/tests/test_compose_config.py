@@ -14,8 +14,15 @@ def test_compose_starts_authenticated_mosquitto_before_backend() -> None:
     assert 'MQTT_USERNAME: ${MQTT_USERNAME:?Set MQTT_USERNAME in .env}' in compose
     assert 'MQTT_PASSWORD: ${MQTT_PASSWORD:?Set MQTT_PASSWORD in .env}' in compose
     assert "condition: service_healthy" in compose
-    assert "127.0.0.1:1883:1883" in compose
+    assert "127.0.0.1:1884:1883" in compose
     assert "127.0.0.1:8000:8000" in compose
+    assert "dashboard:" in compose
+    assert "dashboard/Dockerfile" in compose
+    assert "127.0.0.1:5173:80" in compose
+    dashboard_proxy = (PROJECT_ROOT / "dashboard" / "nginx.conf").read_text(
+        encoding="utf-8"
+    )
+    assert "proxy_pass http://backend:8000/" in dashboard_proxy
 
 
 def test_compose_checks_broker_and_backend_health() -> None:

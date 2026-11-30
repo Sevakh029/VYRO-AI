@@ -169,7 +169,7 @@ positions:
 ```powershell
 $env:SUMO_HOME = "C:\Program Files (x86)\SUMO"
 $env:MQTT_HOST = "127.0.0.1"
-$env:MQTT_PORT = "1883"
+$env:MQTT_PORT = "1884"
 $env:MQTT_USERNAME = "your-user"
 $env:MQTT_PASSWORD = "your-password"
 python sim\sumo_mqtt_bridge.py `
@@ -190,7 +190,7 @@ canonical network:
 ```powershell
 $env:SUMO_HOME = "C:\Program Files (x86)\SUMO"
 $env:MQTT_HOST = "127.0.0.1"
-$env:MQTT_PORT = "1883"
+$env:MQTT_PORT = "1884"
 $env:VYRO_RUN_MQTT_E2E = "1"
 python -m pytest sim\tests\test_sumo_mqtt_control_e2e.py -q
 ```

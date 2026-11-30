@@ -426,6 +426,34 @@ def test_bridge_applies_valid_phase(tmp_path: Path) -> None:
     assert traci.trafficlight.calls == [("signal-1", 1)]
 
 
+def test_bridge_does_not_restart_the_current_phase(tmp_path: Path) -> None:
+    signals_file = tmp_path / "signals.json"
+    signals_file.write_text(
+        '[{"signal_id":"signal-1","valid_phase_indices":[0]}]',
+        encoding="utf-8",
+    )
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)),
+        FakeMQTTClient(),  # type: ignore[arg-type]
+        signals_file=signals_file,
+    )
+    traci = FakePhaseTraCI()
+    command = {
+        "command_id": "command-hold",
+        "signal_id": "signal-1",
+        "phase": 0,
+        "hold_s": 15.0,
+        "reason": "hold current phase",
+        "ts_utc": "2026-11-24T12:00:00Z",
+        "schema_version": "0.2",
+    }
+
+    result = bridge.apply_phase_command(traci, command)
+
+    assert result["applied"] is True
+    assert traci.trafficlight.calls == []
+
+
 def test_bridge_reverts_to_fixed_time_after_broker_stops(
     tmp_path: Path,
 ) -> None:

@@ -36,3 +36,32 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test -- --passWithNoTests
+  live-m1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install system simulation and broker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sumo sumo-tools mosquitto
+      - name: Install project and dashboard dependencies
+        run: |
+          python -m pip install -e ".[dev,backend,sim]"
+          npm ci --prefix dashboard
+      - name: Run real five-minute-path integration with broker kill
+        env:
+          SUMO_HOME: /usr/share/sumo
+        run: |
+          mkdir -p mosquitto/data
+          python -c "from pathlib import Path; import secrets; Path('.env').write_text('MQTT_USERNAME=vyro_ci\nMQTT_PASSWORD=' + secrets.token_urlsafe(32) + '\n')"
+          MQTT_PASSWORD="$(sed -n 's/^MQTT_PASSWORD=//p' .env)"
+          mosquitto_passwd -b -c mosquitto/data/passwords vyro_ci "$MQTT_PASSWORD"
+          chmod 600 mosquitto/data/passwords
+          python sim/run_demand_scenario.py --seed 100 --scenario normal --output-dir sim/output/d04_seed100 --additional-files sim/plans/yerevan_v0_webster.add.xml
+          python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1

@@ -11,6 +11,8 @@ Get-Content ".env" | Where-Object { $_ -match "^[A-Za-z_][A-Za-z0-9_]*=" } | For
     $name, $value = $_ -split "=", 2
     [Environment]::SetEnvironmentVariable($name.Trim(), $value.Trim().Trim('"'), "Process")
 }
+if (-not $env:MQTT_HOST) { $env:MQTT_HOST = "127.0.0.1" }
+if (-not $env:MQTT_PORT) { $env:MQTT_PORT = "1884" }
 
 docker compose up -d --build
 
@@ -29,8 +31,4 @@ if ($LASTEXITCODE -ne 0) { throw "randomTrips failed." }
 
 $env:PYTHONPATH = "backend/src"
 Start-Process -FilePath "python" -ArgumentList "sim\sumo_mqtt_bridge.py", $network, $routes -WorkingDirectory $root -ErrorAction Stop
-
-Push-Location (Join-Path $root "dashboard")
-npm ci
-npm run dev
-Pop-Location
+Write-Host "VYRO MVP dashboard: http://127.0.0.1:5173"

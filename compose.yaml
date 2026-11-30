@@ -3,7 +3,7 @@ services:
     image: eclipse-mosquitto:2.0.22
     container_name: vyro-mosquitto
     ports:
-      - "127.0.0.1:1883:1883"
+      - "127.0.0.1:1884:1883"
     volumes:
       - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/entrypoint.sh:/mosquitto/config/entrypoint.sh:ro
@@ -52,6 +52,18 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    container_name: vyro-dashboard
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

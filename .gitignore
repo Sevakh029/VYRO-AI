@@ -4,6 +4,7 @@ node_modules/
 .env
 .env.*
 !.env.example
+mosquitto/data/
 dashboard/dist/
 dist/
 build/

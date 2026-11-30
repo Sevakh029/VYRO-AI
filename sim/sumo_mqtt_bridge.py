@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any
 
 import paho.mqtt.client as mqtt
@@ -282,7 +282,8 @@ class SumoMqttBridge:
                 timestamp,
             )
 
-        traci.trafficlight.setPhase(signal_id, command.phase)
+        if traci.trafficlight.getPhase(signal_id) != command.phase:
+            traci.trafficlight.setPhase(signal_id, command.phase)
         self._last_valid_command_at[signal_id] = self._clock()
         self._commanded_signals.add(signal_id)
         return self._publish_ack(
@@ -523,6 +524,22 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.getenv("MQTT_PORT", "1883")))
     parser.add_argument("--step-length", type=float, default=1.0)
     parser.add_argument(
+        "--end",
+        type=float,
+        help="stop SUMO at this simulation time (seconds)",
+    )
+    parser.add_argument(
+        "--realtime-delay",
+        type=float,
+        default=0.0,
+        help="wall-clock seconds to wait after each simulation step",
+    )
+    parser.add_argument(
+        "--tripinfo-output",
+        type=Path,
+        help="write completed trip metrics to this SUMO tripinfo XML file",
+    )
+    parser.add_argument(
         "--command-timeout",
         type=float,
         default=float(os.getenv("VYRO_COMMAND_TIMEOUT_SECONDS", "30")),
@@ -531,12 +548,16 @@ def main() -> None:
     parser.add_argument(
         "--signals",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "signals.json",
+        default=Path(__file__).resolve().with_name("signals.json"),
     )
     args = parser.parse_args()
 
     if not args.sumo_home:
         raise RuntimeError("SUMO_HOME is not set")
+    if not math.isfinite(args.realtime_delay) or args.realtime_delay < 0:
+        raise ValueError("--realtime-delay must be finite and non-negative")
+    if args.end is not None and (not math.isfinite(args.end) or args.end <= 0):
+        raise ValueError("--end must be finite and greater than zero")
 
     network = load_network(args.network)
     projection = NetworkProjection(network.convertXY2LonLat)
@@ -566,17 +587,25 @@ def main() -> None:
     try:
         client.loop_start()
         loop_started = True
-        traci.start([
+        sumo_arguments = [
             str(sumo_binary),
             "--net-file", str(args.network),
             "--route-files", str(args.routes),
             "--step-length", str(args.step_length),
             "--start",
-        ])
+        ]
+        if args.end is not None:
+            sumo_arguments.extend(["--end", str(args.end)])
+        if args.tripinfo_output is not None:
+            args.tripinfo_output.parent.mkdir(parents=True, exist_ok=True)
+            sumo_arguments.extend(["--tripinfo-output", str(args.tripinfo_output)])
+        traci.start(sumo_arguments)
         traci_started = True
         bridge.set_traci(traci)
         while traci.simulation.getMinExpectedNumber() > 0:
             traci.simulationStep()
+            if args.end is not None and traci.simulation.getTime() >= args.end:
+                break
             bridge.process_pending_commands()
             reverted_signals = bridge.enforce_command_timeouts()
             for signal_id in reverted_signals:
@@ -588,6 +617,8 @@ def main() -> None:
             bridge.publish_positions(traci)
             bridge.publish_intersection_states(traci)
             bridge.publish_metrics(traci)
+            if args.realtime_delay:
+                sleep(args.realtime_delay)
     finally:
         try:
             if traci_started:

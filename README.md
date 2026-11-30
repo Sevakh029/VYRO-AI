@@ -24,6 +24,8 @@ cp .env.example .env
 ```
 
 Set a non-placeholder `MQTT_USERNAME` and `MQTT_PASSWORD` in `.env`.
+Host-side tools connect to the Compose broker at `127.0.0.1:1884`; the
+backend uses the internal container address and port 1883.
 `pyproject.toml` is the source of truth for Python dependencies.
 The broker creates its password file once in the persistent `mosquitto-data`
 volume. To rotate credentials, stop the stack and recreate that volume after

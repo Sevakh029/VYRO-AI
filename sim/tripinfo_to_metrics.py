@@ -5,6 +5,7 @@ import csv
 import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import TypedDict
 
 METRIC_FIELDS = ("waiting", "timeLoss", "duration", "arrived")
 TRIPINFO_FIELDS = {
@@ -13,8 +14,14 @@ TRIPINFO_FIELDS = {
     "duration": "duration",
 }
 
+class TripMetrics(TypedDict):
+    waiting: float | None
+    timeLoss: float | None
+    duration: float | None
+    arrived: int
 
-def summarize_tripinfo(tripinfo_file: Path) -> dict[str, float | int | None]:
+
+def summarize_tripinfo(tripinfo_file: Path) -> TripMetrics:
     root = ET.parse(tripinfo_file).getroot()
     trips = root.findall("tripinfo")
     if not trips:
@@ -55,19 +62,24 @@ def summarize_tripinfo(tripinfo_file: Path) -> dict[str, float | int | None]:
         metric: totals[metric] / arrived if arrived else None
         for metric in TRIPINFO_FIELDS
     }
-    return {**means, "arrived": arrived}
+    return {
+        "waiting": means["waiting"],
+        "timeLoss": means["timeLoss"],
+        "duration": means["duration"],
+        "arrived": arrived,
+    }
 
 
 def write_metrics_csv(
     tripinfo_file: Path,
     output_file: Path,
-) -> dict[str, float | int | None]:
+) -> TripMetrics:
     metrics = summarize_tripinfo(tripinfo_file)
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with output_file.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=METRIC_FIELDS)
-        writer.writeheader()
-        writer.writerow(metrics)
+        writer = csv.writer(stream)
+        writer.writerow(METRIC_FIELDS)
+        writer.writerow([metrics[field] for field in METRIC_FIELDS])
     return metrics
 
 
