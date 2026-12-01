@@ -1036,16 +1036,19 @@ def main() -> None:
     import traci
 
     sumo_version = validate_sumo_tool_versions(sumo_binary, traci, sumolib)
+    traci_version = _python_tool_version(traci, "traci")
+    sumolib_version = _python_tool_version(sumolib, "sumolib")
+
     logger.info(
-        "SUMO runtime compatibility verified binary=%s traci=%s sumolib=%s",
-        sumo_version,
-        (
-            f"bundled-with-sumolib-{sumolib.__version__}"
-            if traci.__version__ == "0.0.0"
-            else traci.__version__
-        ),
-        sumolib.__version__,
-    )
+      "SUMO runtime compatibility verified binary=%s traci=%s sumolib=%s",
+      sumo_version,
+      (
+          f"bundled-with-sumolib-{sumolib_version}"
+          if traci_version == "0.0.0"
+          else traci_version
+      ),
+      sumolib_version,
+  )
     network = load_network(args.network)
     projection = NetworkProjection(network.convertXY2LonLat)
 
