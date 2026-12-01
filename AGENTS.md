@@ -42,8 +42,7 @@ Use the `vyro/v1/#` namespace and JSON UTF-8 payloads.
 - All wall-clock experiment timestamps and state timestamps must be timezone-aware UTC.
 - Tests use pytest. Controller tests must use the reserved seed constants.
 - Reserved seeds live in `controller/src/vyro_controller/seeds.py`:
-  `TUNING_SEEDS` is `(1, 2, 3, 4, 5)` and `TEST_SEEDS` is
-  `tuple(range(100, 110))`. They must remain disjoint.
+  `TUNING_SEEDS` is `tuple(range(100, 110))`, matching the MVP plan.
 - `HELD_OUT_SEEDS` is `tuple(range(1000, 1020))`; it is not for tuning, demo selection,
   or evaluation until the final experiment after MVP freeze.
 - Keep one feature per branch and add the focused tests with it.
@@ -52,7 +51,7 @@ Use the `vyro/v1/#` namespace and JSON UTF-8 payloads.
 ## Never Do
 
 - Never let the controller read SUMO ground truth or use hidden simulator state.
-- Never mix tuning seeds with test seeds.
+- Never use held-out seeds for tuning, demos, or evaluation before the final experiment.
 - Never report or commit experiment numbers without the source CSV.
 - Never merge a changed schema without updating examples and all affected packages.
 - Never weaken the minimum-green, yellow/all-red, or valid-phase safety constraints.

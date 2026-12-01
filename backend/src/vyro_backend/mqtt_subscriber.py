@@ -2,6 +2,7 @@ import argparse
 import logging
 from collections.abc import Callable
 from threading import Lock
+from time import monotonic
 
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
@@ -101,6 +102,7 @@ class MQTTSubscriber:
         message: mqtt.MQTTMessage,
     ) -> None:
         del client, userdata
+        started = monotonic()
         payload = bytes(message.payload)
         raw_topic = getattr(message, "_topic", message.topic)
         topic = (
@@ -111,12 +113,27 @@ class MQTTSubscriber:
         accepted = True
         entity_id = None
         if self._on_message is not None:
-            disposition = self._on_message(topic, payload)
+            handler_started = monotonic()
+            logger.info("mqtt_subscriber handler_started topic=%s", topic)
+            try:
+                disposition = self._on_message(topic, payload)
+            finally:
+                logger.info(
+                    "mqtt_subscriber handler_finished topic=%s elapsed_ms=%.3f",
+                    topic,
+                    (monotonic() - handler_started) * 1000,
+                )
             accepted = disposition is not False
             if isinstance(disposition, str):
                 entity_id = disposition
         if accepted:
             self.store.put(topic, payload, entity_id)
+        logger.info(
+            "mqtt_subscriber message_finished topic=%s accepted=%s elapsed_ms=%.3f",
+            topic,
+            accepted,
+            (monotonic() - started) * 1000,
+        )
 
     def start(self) -> None:
         try:

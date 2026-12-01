@@ -129,11 +129,11 @@ describe("PerSignalPanel", () => {
     expect(screen.getByText("Pending")).toBeTruthy();
   });
 
-  it("shows a timed-out latest command instead of reusing an older ack", () => {
+  it("uses backend lifecycle status instead of a frontend timeout", () => {
     const timestamp = "2026-12-01T10:00:00Z";
     render(
       <PerSignalPanel
-        now={Date.parse(timestamp) + 31_000}
+        now={Date.parse(timestamp) + 60_000}
         intersections={{}}
         history={[
           {
@@ -151,10 +151,72 @@ describe("PerSignalPanel", () => {
             stale: false,
             source: "live",
           },
+          {
+            value: {
+              topic: "vyro/v1/controller/ack",
+              schema_version: "0.2",
+              command_id: "command-timeout",
+              signal_id: "signal-1",
+              status: "pending",
+              ts_utc: timestamp,
+            },
+            lastUpdated: Date.parse(timestamp),
+            stale: false,
+            source: "live",
+          },
         ]}
       />,
     );
 
-    expect(screen.getByText("Timed out")).toBeTruthy();
+    expect(screen.getByText("Pending")).toBeTruthy();
+  });
+
+  it("shows publication-failed and delayed lifecycle events", () => {
+    const timestamp = "2026-12-01T10:00:00Z";
+    const at = Date.parse(timestamp);
+    render(
+      <PerSignalPanel
+        now={at}
+        intersections={{}}
+        history={[
+          ...["signal-failed", "signal-delayed"].flatMap((signalId, index) => {
+            const commandId = `command-${index}`;
+            return [
+              {
+                value: {
+                  topic: "vyro/v1/controller/command" as const,
+                  schema_version: "0.2",
+                  command_id: commandId,
+                  signal_id: signalId,
+                  phase: 1,
+                  hold_s: 15,
+                  reason: "test",
+                  ts_utc: timestamp,
+                },
+                lastUpdated: at,
+                stale: false,
+                source: "live" as const,
+              },
+              {
+                value: {
+                  topic: "vyro/v1/controller/ack" as const,
+                  schema_version: "0.2",
+                  command_id: commandId,
+                  signal_id: signalId,
+                  status: index === 0 ? "publish_failed" as const : "delayed_applied" as const,
+                  ts_utc: timestamp,
+                },
+                lastUpdated: at,
+                stale: false,
+                source: "live" as const,
+              },
+            ];
+          }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Publication failed")).toBeTruthy();
+    expect(screen.getByText("Delayed (applied)")).toBeTruthy();
   });
 });

@@ -1,7 +1,36 @@
 import sqlite3
 from pathlib import Path
 
-from scripts.run_m1_live import _acknowledged_signals, _reconcile_commands
+from scripts.run_m1_live import (
+    _acknowledged_signals,
+    _healthy_interval_failures,
+    _last_simulation_time,
+    _reconcile_commands,
+    _sanitize_text,
+)
+
+
+def test_last_simulation_time_reads_latest_bridge_tick(tmp_path: Path) -> None:
+    bridge_log = tmp_path / "bridge.log"
+    bridge_log.write_text(
+        "INFO bridge_tick sim_time=239.000\nINFO bridge_tick sim_time=240.000\n",
+        encoding="utf-8",
+    )
+
+    assert _last_simulation_time(bridge_log) == 240.0
+
+
+def test_diagnostics_redact_local_mqtt_credentials() -> None:
+    env = {"MQTT_USERNAME": "vyro_ci", "MQTT_PASSWORD": "sample-secret"}
+
+    sanitized = _sanitize_text(
+        "auth failed for vyro_ci; MQTT_PASSWORD=sample-secret",
+        env,
+    )
+
+    assert "vyro_ci" not in sanitized
+    assert "sample-secret" not in sanitized
+    assert sanitized.count("[REDACTED]") == 2
 
 
 def test_missing_database_is_waitable_during_startup(tmp_path: Path) -> None:
@@ -70,6 +99,26 @@ def test_reconciliation_classifies_command_lifecycle_by_command_id(
         "timed_out": 1,
         "duplicate": 0,
     }
+
+
+def test_safety_rejections_are_reconciled_without_masking_delivery_failures() -> None:
+    assert _healthy_interval_failures({
+        "applied": 12,
+        "rejected": 3,
+        "delayed": 0,
+        "publish_failed": 0,
+        "timed_out": 0,
+        "duplicate": 0,
+    }) == {}
+
+    assert _healthy_interval_failures({
+        "applied": 12,
+        "rejected": 3,
+        "delayed": 0,
+        "publish_failed": 1,
+        "timed_out": 2,
+        "duplicate": 0,
+    }) == {"publish_failed": 1, "timed_out": 2}
 
 
 def test_reconciliation_can_scope_to_healthy_interval(tmp_path: Path) -> None:

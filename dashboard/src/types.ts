@@ -60,6 +60,24 @@ export interface ControllerAck extends TimestampFields, SignalIdentity {
   ts_utc: string;
 }
 
+export interface CommandLifecycleStatus extends TimestampFields {
+  topic: "vyro/v1/controller/ack";
+  command_id: string;
+  signal_id: string;
+  status:
+    | "pending"
+    | "applied"
+    | "rejected"
+    | "delayed_applied"
+    | "delayed_rejected"
+    | "publish_failed"
+    | "timeout"
+    | "duplicate"
+    | "unknown";
+  reason?: string;
+  ts_utc: string;
+}
+
 export interface LegacyControllerAck extends TimestampFields, SignalIdentity {
   command_id: string;
   intersection_id: string;
@@ -90,6 +108,7 @@ export type CommandMessage =
 
 export type AckMessage =
   | (ControllerAck & { topic: "vyro/v1/controller/ack" })
+  | CommandLifecycleStatus
   | (LegacyControllerAck & { topic: "vyro/v1/controller/ack" });
 
 export type DashboardMessage =
@@ -115,8 +134,34 @@ const WEB_SOCKET_TOPICS: readonly WebSocketTopic[] = [
   "vyro/v1/preemption/request",
 ];
 
+const COMMAND_LIFECYCLE_STATUSES = [
+  "pending",
+  "applied",
+  "rejected",
+  "delayed_applied",
+  "delayed_rejected",
+  "publish_failed",
+  "timeout",
+  "duplicate",
+  "unknown",
+] as const;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isCommandLifecycleStatus(
+  value: unknown,
+): value is CommandLifecycleStatus {
+  return (
+    isRecord(value) &&
+    value.topic === "vyro/v1/controller/ack" &&
+    isNonEmptyString(value.command_id) &&
+    isNonEmptyString(value.signal_id) &&
+    COMMAND_LIFECYCLE_STATUSES.some((status) => status === value.status) &&
+    isValidTimestamp(value.ts_utc) &&
+    hasValidTimestampFields(value)
+  );
 }
 
 export function isWebSocketTopic(value: unknown): value is WebSocketTopic {
@@ -223,6 +268,8 @@ function isSignalCommand(
 function isControllerAck(
   value: Record<string, unknown>,
 ): value is AckMessage {
+  if (isCommandLifecycleStatus(value)) return true;
+
   const canonical = value.signal_id !== undefined || value.phase !== undefined;
   const identity = canonical
     ? isNonEmptyString(value.signal_id) &&

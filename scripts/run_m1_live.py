@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -14,6 +16,8 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
+from typing import TextIO
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS_PERSISTENCE_GRACE_S = 15
@@ -42,6 +46,251 @@ def _wait_for_backend(deadline: float) -> None:
         except (OSError, urllib.error.URLError, json.JSONDecodeError):
             time.sleep(0.5)
     raise TimeoutError("backend did not become healthy and connect to MQTT")
+
+
+def _sanitize_text(text: str, env: dict[str, str]) -> str:
+    for key in ("MQTT_USERNAME", "MQTT_PASSWORD"):
+        value = env.get(key)
+        if value:
+            text = text.replace(value, "[REDACTED]")
+    return re.sub(
+        r"(?i)(MQTT_(?:USERNAME|PASSWORD)\s*[=:]\s*)\S+",
+        r"\1[REDACTED]",
+        text,
+    )
+
+
+def _write_backend_log_config(output: Path) -> Path:
+    config_path = output / "backend-logging.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "disable_existing_loggers": False,
+                "formatters": {
+                    "standard": {
+                        "format": "%(asctime)s %(levelname)s %(name)s %(message)s"
+                    }
+                },
+                "handlers": {
+                    "console": {
+                        "class": "logging.StreamHandler",
+                        "formatter": "standard",
+                        "stream": "ext://sys.stdout",
+                    }
+                },
+                "loggers": {
+                    "uvicorn": {
+                        "handlers": ["console"],
+                        "level": "INFO",
+                        "propagate": False,
+                    },
+                    "uvicorn.access": {
+                        "handlers": ["console"],
+                        "level": "INFO",
+                        "propagate": False,
+                    },
+                },
+                "root": {"handlers": ["console"], "level": "INFO"},
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def _broker_log_tail(path: Path, env: dict[str, str], lines: int = 20) -> str:
+    if not path.is_file():
+        return "broker log not created"
+    content = path.read_text(encoding="utf-8", errors="replace")
+    return _sanitize_text("\n".join(content.splitlines()[-lines:]), env)
+
+
+def _wait_for_broker(
+    process: subprocess.Popen[bytes],
+    *,
+    port: int,
+    username: str,
+    password: str,
+    broker_log: Path,
+    env: dict[str, str],
+    deadline: float,
+) -> None:
+    from paho.mqtt.client import CallbackAPIVersion, Client
+
+    last_error = "no authenticated connection attempt completed"
+    while time.monotonic() < deadline:
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise RuntimeError(
+                f"local Mosquitto exited with code {exit_code}; "
+                f"broker.log tail:\n{_broker_log_tail(broker_log, env)}"
+            )
+        connected = Event()
+        connection_error: list[str] = []
+        client = Client(
+            CallbackAPIVersion.VERSION2,
+            client_id=f"vyro-readiness-{os.getpid()}",
+        )
+        client.username_pw_set(username, password)
+
+        def on_connect(
+            client: object,
+            userdata: object,
+            flags: object,
+            reason_code: object,
+            properties: object,
+            ready_event: Event = connected,
+            connection_errors: list[str] = connection_error,
+        ) -> None:
+            del client, userdata, flags, properties
+            if getattr(reason_code, "is_failure", False):
+                connection_errors.append(str(reason_code))
+            ready_event.set()
+
+        client.on_connect = on_connect
+        try:
+            client.connect("127.0.0.1", port, keepalive=5)
+            client.loop_start()
+            if connected.wait(min(1.0, max(0.0, deadline - time.monotonic()))):
+                if connection_error:
+                    raise RuntimeError(
+                        "authenticated Mosquitto readiness check was rejected "
+                        f"(CONNACK {connection_error[-1]}); "
+                        f"broker.log tail:\n{_broker_log_tail(broker_log, env)}"
+                    )
+                client.disconnect()
+                return
+            last_error = "authenticated MQTT CONNACK was not received"
+        except (OSError, TimeoutError) as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+        finally:
+            if client.is_connected():
+                client.disconnect()
+            client.loop_stop()
+        time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+    exit_code = process.poll()
+    if exit_code is not None:
+        raise RuntimeError(
+            f"local Mosquitto exited with code {exit_code}; "
+            f"broker.log tail:\n{_broker_log_tail(broker_log, env)}"
+        )
+    raise TimeoutError(
+        f"local Mosquitto did not accept authenticated readiness checks: {last_error}; "
+        f"broker.log tail:\n{_broker_log_tail(broker_log, env)}"
+    )
+
+
+def _password_access_diagnostics(password_file: Path) -> dict[str, object]:
+    result: dict[str, object] = {
+        "process_uid": os.geteuid() if hasattr(os, "geteuid") else None,
+        "password_file_readable_by_launcher": os.access(password_file, os.R_OK),
+    }
+    for name, path in (
+        ("password_file", password_file),
+        ("parent_directory", password_file.parent),
+    ):
+        try:
+            details = path.stat()
+            result[name] = {
+                "mode": oct(details.st_mode & 0o777),
+                "owner_uid": details.st_uid if hasattr(details, "st_uid") else None,
+                "readable": os.access(path, os.R_OK),
+                "searchable": os.access(path, os.X_OK) if path.is_dir() else None,
+            }
+        except OSError as exc:
+            result[name] = {"stat_error": type(exc).__name__}
+    ancestors = []
+    path = password_file.parent
+    while True:
+        ancestors.append({
+            "path": str(path),
+            "searchable": os.access(path, os.X_OK),
+        })
+        if path.parent == path:
+            break
+        path = path.parent
+    result["parent_path_access"] = ancestors
+    return result
+
+
+def _assert_port_available(port: int) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError as exc:
+            raise RuntimeError(
+                f"local broker port {port} is already occupied: {exc}"
+            ) from exc
+
+
+def _process_identity(process: subprocess.Popen[bytes]) -> dict[str, object]:
+    result: dict[str, object] = {"pid": process.pid}
+    if os.name == "nt":
+        return result
+    identity = subprocess.run(
+        ["ps", "-o", "euid=,egid=,user=", "-p", str(process.pid)],
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    fields = identity.split()
+    if len(fields) == 3:
+        result.update(
+            effective_uid=int(fields[0]),
+            effective_gid=int(fields[1]),
+            user=fields[2],
+        )
+    return result
+
+
+def _sanitize_logs(output: Path, env: dict[str, str]) -> None:
+    for name in ("broker", "backend", "bridge", "dashboard"):
+        path = output / f"{name}.log"
+        if path.is_file():
+            path.write_text(
+                _sanitize_text(path.read_text(encoding="utf-8", errors="replace"), env),
+                encoding="utf-8",
+            )
+
+
+def _process_resources(pid: int) -> dict[str, int]:
+    status_file = Path("/proc") / str(pid) / "status"
+    if not status_file.is_file():
+        return {}
+    values: dict[str, int] = {}
+    for line in status_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("VmRSS:"):
+            values["rss_kib"] = int(line.split()[1])
+        elif line.startswith("Threads:"):
+            values["threads"] = int(line.split()[1])
+    return values
+
+
+def _record_process_health(
+    stream: TextIO,
+    processes: dict[str, subprocess.Popen[bytes] | None],
+) -> None:
+    record = {
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+        "processes": {
+            name: (
+                {
+                    "pid": process.pid,
+                    "exit_code": process.poll(),
+                    "resources": _process_resources(process.pid),
+                }
+                if process is not None
+                else None
+            )
+            for name, process in processes.items()
+        },
+    }
+    stream.write(json.dumps(record, sort_keys=True) + "\n")
+    stream.flush()
 
 
 def _wait_for_dashboard(deadline: float) -> None:
@@ -83,6 +332,23 @@ def _acknowledged_signals(database: Path) -> set[str]:
             """
         ).fetchall()
     return {str(row[0]) for row in rows}
+
+
+def _last_simulation_time(bridge_log: Path) -> float | None:
+    if not bridge_log.is_file():
+        return None
+    pattern = re.compile(r"\bbridge_tick\b.*?\bsim_time=([0-9]+(?:\.[0-9]+)?)")
+    with bridge_log.open("rb") as log_file:
+        log_file.seek(0, os.SEEK_END)
+        end = log_file.tell()
+        log_file.seek(max(0, end - 65536))
+        lines = log_file.read().decode("utf-8", errors="replace").splitlines()
+    simulation_times = [
+        float(match.group(1))
+        for line in lines
+        if (match := pattern.search(line)) is not None
+    ]
+    return max(simulation_times) if simulation_times else None
 
 
 def _reconcile_commands(
@@ -223,6 +489,14 @@ def _reconciliation_summary(reconciliation: dict[str, object]) -> dict[str, obje
     }
 
 
+def _healthy_interval_failures(statuses: dict[str, int]) -> dict[str, int]:
+    return {
+        status: statuses[status]
+        for status in ("publish_failed", "timed_out")
+        if statuses[status]
+    }
+
+
 def _terminate(process: subprocess.Popen[bytes] | None) -> None:
     if process is None or process.poll() is not None:
         return
@@ -237,7 +511,12 @@ def _terminate(process: subprocess.Popen[bytes] | None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-seconds", type=int, default=300)
-    parser.add_argument("--broker-kill-after", type=int, default=240)
+    parser.add_argument(
+        "--broker-kill-after",
+        type=int,
+        default=240,
+        help="SUMO simulation time at which to stop the broker",
+    )
     parser.add_argument("--realtime-delay", type=float, default=1.0)
     parser.add_argument("--broker-port", type=int, default=1884)
     parser.add_argument("--output-dir", type=Path)
@@ -301,16 +580,44 @@ def main() -> None:
         raise FileNotFoundError(
             "Create the local broker password file at mosquitto/data/passwords"
         )
+    password_access = _password_access_diagnostics(password_file)
+    if not password_access["password_file_readable_by_launcher"]:
+        raise PermissionError(
+            "The broker launcher cannot read mosquitto/data/passwords; "
+            "inspect diagnostics.json for owner and mode details"
+        )
+    if os.name != "nt" and not os.access(password_file.parent, os.X_OK):
+        raise PermissionError(
+            "The broker launcher cannot traverse mosquitto/data"
+        )
+    (output / "diagnostics.json").write_text(
+        json.dumps(
+            {
+                "password_access": password_access,
+                "broker_launch_uid": password_access["process_uid"],
+                "broker_launched_as_non_root": (
+                    password_access["process_uid"] not in (None, 0)
+                ),
+                "privilege_drop_expected": password_access["process_uid"] == 0,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     broker_config = output / "mosquitto.conf"
     broker_config.write_text(
         f"listener {args.broker_port} 127.0.0.1\n"
         "allow_anonymous false\n"
         f"password_file {password_file.as_posix()}\n"
-        "persistence false\n",
+        "persistence false\n"
+        "log_dest stdout\n",
         encoding="utf-8",
     )
     database = Path(env["VYRO_SQLITE_DB_PATH"])
     healthy_started_text = ""
+    process_health = (output / "process_health.jsonl").open("w", encoding="utf-8")
     logs = {
         "broker": (output / "broker.log").open("wb"),
         "backend": (output / "backend.log").open("wb"),
@@ -323,8 +630,11 @@ def main() -> None:
         "bridge": None,
         "dashboard": None,
     }
+    broker_identity: dict[str, object] | None = None
+    broker_exit_code: int | None = None
     live_started_at: float | None = None
     try:
+        _assert_port_available(args.broker_port)
         processes["broker"] = subprocess.Popen(
             [broker, "-c", str(broker_config)],
             cwd=ROOT,
@@ -332,13 +642,21 @@ def main() -> None:
             stdout=logs["broker"],
             stderr=subprocess.STDOUT,
         )
-        time.sleep(1)
-        if processes["broker"].poll() is not None:
-            raise RuntimeError(f"local Mosquitto exited: {output / 'broker.log'}")
+        _wait_for_broker(
+            processes["broker"],
+            port=args.broker_port,
+            username=env["MQTT_USERNAME"],
+            password=env["MQTT_PASSWORD"],
+            broker_log=output / "broker.log",
+            env=env,
+            deadline=time.monotonic() + 15,
+        )
+        broker_identity = _process_identity(processes["broker"])
 
         processes["backend"] = subprocess.Popen(
             [sys.executable, "-u", "-m", "uvicorn", "vyro_backend.app:app",
-             "--host", "127.0.0.1", "--port", "8000"],
+             "--host", "127.0.0.1", "--port", "8000", "--log-config",
+             str(_write_backend_log_config(output))],
             cwd=ROOT,
             env=env,
             stdout=logs["backend"],
@@ -399,6 +717,7 @@ def main() -> None:
 
         ack_deadline = time.monotonic() + min(90, args.broker_kill_after - 1)
         while time.monotonic() < ack_deadline:
+            _record_process_health(process_health, processes)
             acknowledged = _acknowledged_signals(database)
             if expected_signals <= acknowledged:
                 break
@@ -409,56 +728,100 @@ def main() -> None:
             missing = sorted(expected_signals - _acknowledged_signals(database))
             raise RuntimeError(f"no applied acknowledgement for signals: {missing}")
 
-        kill_at = live_started_at + args.broker_kill_after
-        while time.monotonic() < kill_at:
-            if processes["bridge"].poll() is not None:
-                raise RuntimeError("SUMO bridge exited before broker-kill fallback")
-            reconciliation = _reconcile_commands(
-                database,
-                published_after=healthy_started_text,
-                status_after=healthy_started_text,
-            )
-            statuses = reconciliation["terminal_statuses"]
+        bridge_log = output / "bridge.log"
+        next_health_check = time.monotonic()
+        while True:
+            simulation_time = _last_simulation_time(bridge_log)
             if (
-                statuses["publish_failed"]
-                or statuses["timed_out"]
-                or statuses["rejected"]
+                simulation_time is not None
+                and simulation_time >= args.broker_kill_after
             ):
-                raise RuntimeError(
-                    "unexpected command terminal status during healthy operation: "
-                    f"{statuses}"
+                break
+            now = time.monotonic()
+            if now >= next_health_check:
+                _record_process_health(process_health, processes)
+                if processes["bridge"].poll() is not None:
+                    raise RuntimeError("SUMO bridge exited before broker-kill fallback")
+                reconciliation = _reconcile_commands(
+                    database,
+                    published_after=healthy_started_text,
+                    status_after=healthy_started_text,
                 )
-            expired_before = datetime.now(UTC) - timedelta(
-                seconds=STATUS_PERSISTENCE_GRACE_S
-            )
-            overdue = [
-                item
-                for item in (
-                    reconciliation["missing"] + reconciliation["status_missing"]
+                statuses = reconciliation["terminal_statuses"]
+                failures = _healthy_interval_failures(statuses)
+                if failures:
+                    raise RuntimeError(
+                        "command publication or acknowledgement timed out during "
+                        f"healthy operation: {failures}"
+                    )
+                checked_at = datetime.now(UTC)
+                expired_before = checked_at - timedelta(
+                    seconds=STATUS_PERSISTENCE_GRACE_S
                 )
-                if datetime.fromisoformat(item["published_at"]) < expired_before
-            ]
-            if overdue:
-                raise RuntimeError(
-                    "command lifecycle did not reconcile during healthy operation: "
-                    f"{overdue}"
-                )
-            time.sleep(min(1, kill_at - time.monotonic()))
-        _terminate(processes["broker"])
+                overdue = [
+                    item
+                    for item in (
+                        reconciliation["missing"] + reconciliation["status_missing"]
+                    )
+                    if datetime.fromisoformat(item["published_at"]) < expired_before
+                ]
+                if overdue:
+                    overdue_ids = {item["command_id"] for item in overdue}
+                    failure_evidence = {
+                        "checked_at_utc": checked_at.isoformat(),
+                        "overdue_cutoff_utc": expired_before.isoformat(),
+                        "overdue": overdue,
+                        "missing": reconciliation["missing"],
+                        "status_missing": reconciliation["status_missing"],
+                        "terminal_statuses": statuses,
+                        "terminal_status_by_id": {
+                            command_id: status
+                            for command_id, status in reconciliation[
+                                "terminal_status_by_id"
+                            ].items()
+                            if command_id in overdue_ids
+                        },
+                    }
+                    (output / "lifecycle_failure.json").write_text(
+                        json.dumps(failure_evidence, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8",
+                    )
+                    raise RuntimeError(
+                        "command lifecycle did not reconcile during healthy operation: "
+                        f"{overdue}"
+                    )
+                next_health_check = now + 1
+            time.sleep(0.1)
+        broker_process = processes["broker"]
+        _terminate(broker_process)
+        if broker_process is not None:
+            broker_exit_code = broker_process.returncode
         processes["broker"] = None
         broker_killed_at = datetime.now(UTC)
         broker_killed_text = broker_killed_at.isoformat()
+        simulation_time_at_broker_kill = _last_simulation_time(bridge_log)
 
         bridge_deadline = live_started_at + args.live_seconds + 120
         while processes["bridge"].poll() is None and time.monotonic() < bridge_deadline:
+            _record_process_health(process_health, processes)
             time.sleep(1)
         if processes["bridge"].poll() is None:
             raise TimeoutError("SUMO bridge did not finish its configured live duration")
         if processes["bridge"].returncode != 0:
             raise RuntimeError("SUMO bridge returned a failure; inspect bridge.log")
+        simulation_time_reached = _last_simulation_time(output / "bridge.log")
+        if (
+            simulation_time_reached is None
+            or simulation_time_reached < args.live_seconds
+        ):
+            raise RuntimeError(
+                "SUMO bridge exited before reaching its configured simulation end: "
+                f"expected={args.live_seconds}, actual={simulation_time_reached}"
+            )
 
         reconciliation_deadline = time.monotonic() + 10
         while time.monotonic() < reconciliation_deadline:
+            _record_process_health(process_health, processes)
             reconciliation = _reconcile_commands(
                 database,
                 published_after=healthy_started_text,
@@ -485,11 +848,9 @@ def main() -> None:
             status_before=broker_killed_text,
             acknowledgement_before=broker_killed_text,
         )
-        healthy_failures = {
-            status: boundary_reconciliation["terminal_statuses"][status]
-            for status in ("rejected", "publish_failed", "timed_out")
-            if boundary_reconciliation["terminal_statuses"][status]
-        }
+        healthy_failures = _healthy_interval_failures(
+            boundary_reconciliation["terminal_statuses"]
+        )
         if healthy_failures:
             raise RuntimeError(
                 "command lifecycle failed during healthy broker operation: "
@@ -567,6 +928,8 @@ def main() -> None:
         print(json.dumps({
             "live_seconds": args.live_seconds,
             "broker_killed_after_seconds": args.broker_kill_after,
+            "broker_kill_target_simulation_seconds": args.broker_kill_after,
+            "simulation_time_at_broker_kill": simulation_time_at_broker_kill,
             "signals": sorted(expected_signals),
             "applied_acknowledged_signals": sorted(acknowledged),
             "healthy_command_reconciliation": _reconciliation_summary(
@@ -579,6 +942,7 @@ def main() -> None:
             "post_shutdown_status_counts": post_shutdown_status_counts,
             "fallback_signals": sorted(fallback_events),
             "broker_killed_at": broker_killed_at.isoformat(),
+            "broker_exit_code": broker_exit_code,
             "fallback_events": {
                 signal_id: timestamp.isoformat() if timestamp else None
                 for signal_id, timestamp in fallback_events.items()
@@ -586,12 +950,49 @@ def main() -> None:
             "database": str(database),
             "logs": {name: str(output / f"{name}.log") for name in logs},
             "bridge_exit_code": processes["bridge"].returncode,
+            "simulation_time_reached": simulation_time_reached,
         }, indent=2))
     finally:
+        if broker_identity is None and processes["broker"] is not None:
+            broker_identity = _process_identity(processes["broker"])
         for name in ("bridge", "dashboard", "backend", "broker"):
             _terminate(processes[name])
+        _record_process_health(process_health, processes)
+        process_health.close()
         for stream in logs.values():
             stream.close()
+        _sanitize_logs(output, env)
+        (output / "diagnostics.json").write_text(
+            json.dumps(
+                {
+                    "password_access": password_access,
+                    "broker_launch_uid": password_access["process_uid"],
+                    "broker_process_identity": broker_identity,
+                    "broker_launched_as_non_root": (
+                        broker_identity.get("effective_uid")
+                        if broker_identity is not None
+                        else password_access["process_uid"]
+                    ) not in (None, 0),
+                    "privilege_drop_expected": (
+                        broker_identity.get("effective_uid")
+                        if broker_identity is not None
+                        else password_access["process_uid"]
+                    ) == 0,
+                    "process_exit_codes": {
+                        name: (
+                            broker_exit_code
+                            if name == "broker" and broker_exit_code is not None
+                            else process.returncode if process is not None else None
+                        )
+                        for name, process in processes.items()
+                    },
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
 
 
 if __name__ == "__main__":

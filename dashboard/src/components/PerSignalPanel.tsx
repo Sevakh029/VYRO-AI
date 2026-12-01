@@ -1,8 +1,6 @@
 import type { TrackedItem } from "../store";
 import type { AckMessage, CommandMessage, IntersectionState } from "../types";
-import { STALE_THRESHOLD_MS } from "../types";
-
-const COMMAND_TIMEOUT_MS = 30_000;
+import { isCommandLifecycleStatus, STALE_THRESHOLD_MS } from "../types";
 
 interface PerSignalPanelProps {
   intersections: Record<string, TrackedItem<IntersectionState>>;
@@ -69,14 +67,29 @@ export function PerSignalPanel({
               latestAckItem.stale;
             let acknowledgement = "None";
             if (latestCommandItem) {
-              const age = now - latestCommandItem.lastUpdated;
-              if (latestAckItem && "applied" in latestAckItem.value) {
+              if (
+                latestAckItem &&
+                isCommandLifecycleStatus(latestAckItem.value)
+              ) {
+                const status = latestAckItem.value.status;
+                const labels: Record<typeof status, string> = {
+                  pending: "Pending",
+                  applied: "Applied",
+                  rejected: "Rejected",
+                  delayed_applied: "Delayed (applied)",
+                  delayed_rejected: "Delayed (rejected)",
+                  publish_failed: "Publication failed",
+                  timeout: "Timed out",
+                  duplicate: "Duplicate",
+                  unknown: "Unknown",
+                };
+                acknowledgement = labels[status];
+                if (ackIsStale) acknowledgement += " (stale)";
+              } else if (latestAckItem && "applied" in latestAckItem.value) {
                 acknowledgement = latestAckItem.value.applied
                   ? "Applied"
                   : "Rejected";
                 if (ackIsStale) acknowledgement += " (stale)";
-              } else if (age > COMMAND_TIMEOUT_MS) {
-                acknowledgement = "Timed out";
               } else if (commandIsStale) {
                 acknowledgement = "Stale";
               } else {

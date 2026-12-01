@@ -67,11 +67,27 @@ class CommandBus:
         self._seen_ack_ids: set[str] = set()
 
     def _publish_status(self, status: dict[str, object]) -> None:
+        acknowledgement = status.get("ack")
+        if isinstance(acknowledgement, dict):
+            status.setdefault("command_id", acknowledgement.get("command_id"))
+            status.setdefault("signal_id", acknowledgement.get("signal_id"))
+        status.setdefault("schema_version", "0.2")
+        status.setdefault("ts_utc", utc_now().isoformat())
         if self.status_callback is not None:
+            started = time.monotonic()
             try:
                 self.status_callback(status)
             except Exception:
                 logger.exception("Failed to publish acknowledgement status over WebSocket")
+            finally:
+                logger.info(
+                    "command_lifecycle status=%s command_id=%s signal_id=%s "
+                    "callback_ms=%.3f",
+                    status.get("status", "unknown"),
+                    status.get("command_id", ""),
+                    status.get("signal_id", ""),
+                    (time.monotonic() - started) * 1000,
+                )
 
     def publish(
         self,
@@ -91,16 +107,28 @@ class CommandBus:
         )
         with self._lock:
             self.pending[command.command_id] = command
-            self.statuses[command.command_id] = {"status": "pending"}
+            self.statuses[command.command_id] = {
+                "status": "pending",
+                "command_id": command.command_id,
+                "signal_id": command.signal_id,
+                "topic": "vyro/v1/controller/ack",
+            }
         timer = threading.Timer(self.timeout_s, self._fallback, args=(command.command_id,))
         with self._lock:
             self._timers[command.command_id] = timer
         timer.start()
         self._published_at[command.command_id] = time.monotonic()
         try:
+            publish_started = time.monotonic()
             result = self.publisher(command)
             if result is False:
                 raise RuntimeError("MQTT command publication returned failure")
+            logger.info(
+                "command_published command_id=%s signal_id=%s elapsed_ms=%.3f",
+                command.command_id,
+                command.signal_id,
+                (time.monotonic() - publish_started) * 1000,
+            )
         except Exception as exc:
             with self._lock:
                 self.pending.pop(command.command_id, None)
@@ -122,6 +150,7 @@ class CommandBus:
                 self.command_logger(command)
             except Exception:
                 logger.exception("Failed to log published command %s", command.command_id)
+        self._publish_status(self.statuses[command.command_id])
         return command
 
     def publish_batch(self, commands: list[dict[str, object]]) -> list[SignalCommand]:

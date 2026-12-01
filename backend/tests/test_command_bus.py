@@ -85,6 +85,30 @@ def test_successful_and_rejected_acknowledgements_are_recorded() -> None:
     bus.close()
 
 
+def test_command_lifecycle_publishes_pending_and_terminal_status_events() -> None:
+    statuses = []
+    bus = CommandBus(lambda command: None, status_callback=statuses.append)
+
+    command = bus.publish("signal-1", 2, 15.0, "pressure")
+    ack = ControllerAck(
+        command_id=command.command_id,
+        signal_id=command.signal_id,
+        phase=command.phase,
+        hold_s=command.hold_s,
+        applied=True,
+        reason="phase applied",
+        ts_utc=datetime.now(UTC),
+    )
+    assert bus.acknowledge(ack)
+
+    assert [status["status"] for status in statuses] == ["pending", "applied"]
+    assert all(status["command_id"] == command.command_id for status in statuses)
+    assert all(status["signal_id"] == command.signal_id for status in statuses)
+    assert all(status["schema_version"] == "0.2" for status in statuses)
+    assert all(str(status["ts_utc"]).endswith("+00:00") for status in statuses)
+    bus.close()
+
+
 def test_unknown_acknowledgement_is_not_applied() -> None:
     bus = CommandBus(lambda command: None)
     ack = ControllerAck(

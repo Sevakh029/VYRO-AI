@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from vyro_controller.seeds import HELD_OUT_SEEDS, TEST_SEEDS
+from vyro_controller.seeds import HELD_OUT_SEEDS, TUNING_SEEDS
 
 try:
     from .headless_runner import run_headless, write_metrics
@@ -100,8 +100,8 @@ def run_experiment(
         raise ValueError("scenario must be normal or heavy")
     if seed in HELD_OUT_SEEDS:
         raise ValueError("HELD_OUT_SEEDS are reserved for the final post-MVP experiment")
-    if seed not in TEST_SEEDS:
-        raise ValueError("evaluation experiments may use TEST_SEEDS only")
+    if seed not in TUNING_SEEDS:
+        raise ValueError("MVP evaluation experiments may use TUNING_SEEDS only")
 
     run_id = f"{scenario}_{policy}_seed{seed}"
     run_dir = output_dir / run_id

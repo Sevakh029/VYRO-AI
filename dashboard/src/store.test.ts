@@ -205,6 +205,34 @@ describe("dashboard store", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps authoritative lifecycle status when the raw acknowledgement arrives later", () => {
+    let store = dashboardStoreReducer(receive(command("command-1")), {
+      type: "message",
+      value: {
+        topic: "vyro/v1/controller/ack",
+        schema_version: "0.2",
+        command_id: "command-1",
+        signal_id: "signal-1",
+        status: "delayed_applied",
+        ts_utc: "2026-11-24T12:00:01Z",
+      },
+      receivedAt: receivedAt + 1000,
+    });
+
+    store = dashboardStoreReducer(store, {
+      type: "message",
+      value: acknowledgement("command-1"),
+      receivedAt: receivedAt + 1001,
+    });
+
+    const status = store.commandHistory.find(
+      (item) => item.value.topic === "vyro/v1/controller/ack",
+    )?.value;
+    expect(status && "status" in status ? status.status : undefined).toBe(
+      "delayed_applied",
+    );
+  });
+
   it("removes command mocks and ignores later ones after a live command arrives", () => {
     let store = dashboardStoreReducer(createInitialDashboardStore(), {
       type: "message",

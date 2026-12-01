@@ -46,9 +46,9 @@ def test_experiment_run_records_reproducible_metadata(tmp_path: Path) -> None:
     assert json.loads((run_dir / "run.json").read_text(encoding="utf-8")) == record
 
 
-def test_experiment_rejects_non_test_seed(tmp_path: Path) -> None:
+def test_experiment_rejects_seed_outside_mvp_tuning_range(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
-    with pytest.raises(ValueError, match="TEST_SEEDS"):
+    with pytest.raises(ValueError, match="TUNING_SEEDS"):
         run_experiment(
             root=root,
             network_file=root / "sim" / "net" / "yerevan_v0.net.xml",

@@ -9,15 +9,15 @@ bundle.
 
 ## Verification commands
 
-- Full Python suite: `pytest -q` — **243 passed, 1 skipped**. The skip
+- Full Python suite: `pytest -q` — **254 passed, 1 skipped**. The skip
   is the opt-in single-signal SUMO/MQTT pytest described under D03.13.
 - Python lint: `python -m ruff check .` — passed.
-- Dashboard: `npm run lint`, `npm test -- --run`, and `npm run build` from
-  `dashboard/` — passed; 35 frontend tests passed.
+- Dashboard: `npm run lint`, `npm test`, and `npm run build` from
+  `dashboard/` — passed; 38 frontend tests passed.
 - Compose model: `docker compose config --quiet` — passed. Runtime startup did
   not pass; see D04.08 and the handover.
-- The real 60-second acceptance passed; the requested 300-second run stopped
-  early on unreconciled commands. Heavy-demand evidence is recorded below.
+- Native-process all-signal runs passed for 60 seconds and two 300-second
+  broker-loss integrations. Docker Compose acceptance remains blocked.
   Test-file names below were included in the full pytest
   invocation; they were not all run as separate commands.
 - Separately executed the opt-in single-signal live test with local Mosquitto:
@@ -26,7 +26,7 @@ bundle.
 
 ## P1
 
-### D03.01 — Partial; 300-second acceptance remains unresolved
+### D03.01 — Implemented and exercised in native-process integrations
 
 - **Plan requirement:** Apply queued commands for all signals per simulation
   tick and acknowledge each command.
@@ -35,13 +35,11 @@ bundle.
 - **Tests:** `sim/tests/test_sumo_mqtt_bridge.py::test_bridge_processes_mqtt_phase_commands_and_publishes_ack`.
 - **Executed:** `pytest -q`; real 60-second and 300-second harness invocations
   are listed under D03.13.
-- **Evidence:** The 60-second run persisted 333 published commands, 324
-  applied acknowledgments, and nine commands in flight at shutdown that later
-  received timeout statuses. The 300-second
-  invocation stopped during healthy operation after the lifecycle check found
-  unreconciled commands; its preserved database has five final commands
-  without acknowledgments/statuses. The full five-minute acceptance is not
-  passed.
+- **Evidence:** Final-code integrations reconciled all 351 healthy commands
+  in the 60-second run and all 2,295 and 2,223 healthy commands in two
+  300-second runs. Both five-minute runs killed the broker at simulation time
+  240, reached time 300, persisted complete terminal statuses, and verified
+  fallback on all nine signals. Docker Compose acceptance remains outstanding.
 
 ### D03.02 — Complete for recorded fixed/VYRO runs
 
@@ -127,13 +125,13 @@ bundle.
   `backend/src/vyro_backend/command_bus.py`.
 - **Tests:** `backend/tests/test_orchestrator.py::test_multiple_signal_actions_are_published`,
   `backend/tests/test_command_bus.py::test_command_bus_publishes_batch_with_v11_ids_and_ack_cancels_fallback`.
-- **Executed:** `pytest -q`; 60-second live run passed; 300-second run failed
-  before broker shutdown.
-- **Evidence:** In the final 60-second run, 333 commands were published during
-  the healthy interval; 324 were applied and nine were legitimately in flight
-  at broker shutdown. Those nine later persisted as timeouts without fabricated
-  acknowledgments. After intentional broker shutdown, 36 publication failures
-  were persisted with IDs; none occurred during healthy operation.
+- **Executed:** `pytest -q`; final native 60-second and two 300-second
+  integrations passed full healthy-period reconciliation.
+- **Evidence:** The final runs reconciled 351, 2,295, and 2,223 healthy
+  commands, respectively. All nine configured signals received applied
+  acknowledgments before broker loss, all commands had terminal statuses, and
+  no healthy timeout or publication failure occurred. The 300-second details
+  and evidence paths are recorded under D03.13.
 
 ### D03.08 — Fallback verified for all nine signals in the 60-second run
 
@@ -211,7 +209,7 @@ bundle.
 
 ## All teams
 
-### D03.13 — Partial; 60-second run passes, five-minute acceptance fails
+### D03.13 — Native integrations pass; Docker and remote CI remain open
 
 - **Plan requirement:** Five-minute all-signal live run through the whole
   control path, with contract gaps logged as issues.
@@ -220,36 +218,29 @@ bundle.
   `/api` proxy.
 - **Tests:** `sim/tests/test_sumo_mqtt_control_e2e.py::test_live_sumo_mqtt_command_ack_round_trip`
   is a one-signal round trip, not the five-minute all-signal test.
-- **Executed:** `pytest -q` — 243 passed, one opt-in single-signal test skipped.
+- **Executed:** `pytest -q` — 254 passed, one opt-in single-signal test skipped.
   Separately ran `VYRO_RUN_MQTT_E2E=1 pytest sim\tests\test_sumo_mqtt_control_e2e.py -q`
-  — 1 passed. The real 60-second run used:
-  `python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-60s-20261201-h`.
-  The five-minute attempt used 300/240 seconds and stopped on the healthy
-  lifecycle gate before broker shutdown.
-- **Evidence:** The 60-second SQLite database records 333 published commands,
-  324 applied acknowledgments/statuses, and nine commands in flight at broker
-  shutdown. Those nine persisted as post-shutdown timeouts; the database also
-  records 36 post-loss `publish_failed` statuses. No healthy failure occurred,
-  no acknowledgment was fabricated, and all nine signals fell back after
-  shutdown. The five-minute failed attempt is preserved under
-  `sim/output/r2-live-300s-20261201-g/`; five commands remained without
-  acknowledgment/status when the harness stopped. Its last intersection
-  telemetry reports SUMO time 24 s, with no later bridge-originated topics.
-  A standalone SUMO 1.28.0 diagnostic on the same network/routes completed to
-  time 300 with 90 arrivals by time 296 from 450 scheduled trips and no
-  `arrival=-1` records. This does not isolate the integrated TraCI/MQTT stall;
-  its diagnostic tripinfo is
-  `sim/output/r2-live-diagnostic-20261202-a/tripinfo.xml`. M1 and the original
-  five-minute gate remain incomplete. No GitHub issue IDs were created.
+  — 1 passed. Final native-process runs are preserved under
+  `sim/output/r3-final-60s-simkill40-20261201-173408/`,
+  `sim/output/r3-final-300s-simkill240-first-20261201-173541/`, and
+  `sim/output/r3-final-300s-simkill240-repeat-20261201-174202/`. They
+  reconciled 351, 2,295, and 2,223 healthy commands, respectively, with no
+  missing acknowledgments/statuses or shutdown-boundary commands; all nine
+  signals had applied acknowledgments and verified post-loss fallback. The
+  five-minute runs persisted 45 post-loss publication failures each. Earlier
+  failed runs remain preserved. The strongest supported root cause was SQLite
+  write-queue backlog; final 300-second maximum queue waits were 328/344 ms
+  after bounded transaction batching. These native runs do not pass Docker
+  acceptance. CI's separate Mosquitto startup error remains unconfirmed.
+  No GitHub issue IDs were created.
 
 ## D03 outstanding items
 
-1. Investigate and fix the healthy-operation lifecycle failure in the
-   five-minute live run, then rerun the full five-minute acceptance.
+1. Run Docker Compose acceptance after administrator WSL setup and investigate
+   the GitHub Actions Mosquitto startup error after an authorized remote rerun.
 2. Resolve heavy-route connectivity/backlog; preserve the `arrival=-1`
    validator fix and rerun unchanged 1.5× demand.
-3. Run Docker Compose integration after authorized Docker/WSL setup.
-4. Create issue IDs if required by the plan's issue-tracking criterion.
+3. Create issue IDs if required by the plan's issue-tracking criterion.
 
 ## Remediation update
 
@@ -274,7 +265,61 @@ bundle.
   below the configured limit.
 - The strengthened live harness distinguishes healthy-operation statuses,
   shutdown-boundary commands, post-loss transport failures, and per-signal
-  fallback. A 60-second run passes; the five-minute attempt fails and remains
-  an open acceptance item.
+  fallback. One 60-second and two 300-second native-process runs now pass
+  their lifecycle and fallback gates. Docker Compose acceptance remains
+  blocked and is not replaced by these runs.
 
 See [D03_13_defect_register.md](./D03_13_defect_register.md).
+
+## Round 3 native-process integrations (Docker gate still open)
+
+The original Round 2 five-minute failure at simulation time 24 seconds and
+intermediate failures remain preserved. The strongest supported cause was
+SQLite writer backlog: asynchronous messages and lifecycle rows previously
+opened separate transactions, and failed runs accumulated over 1,300 queued
+writes with queue waits above 15 seconds while acknowledgment callbacks still
+completed. The asynchronous logger now uses bounded batches of up to 64 writes
+in a shared transaction, isolated by per-write savepoints, while retaining each
+row and propagating individual failures.
+
+The final-code runs passed with native SUMO, authenticated Mosquitto, FastAPI,
+and Vite processes (not Docker):
+
+- `sim/output/r3-final-60s-simkill40-20261201-173408/`: SUMO reached 60;
+  broker loss at simulation second 40. All nine signals were acknowledged.
+  All 351 healthy-period commands had acknowledgments and terminal statuses
+  (351 applied); no healthy failures or boundary-in-flight commands. Forty-
+  five post-loss publication failures were persisted and all nine signals
+  entered fixed-time fallback.
+- `sim/output/r3-final-300s-simkill240-first-20261201-173541/`: SUMO reached
+  300; broker loss at 240. All 2,295 healthy-period commands reconciled:
+  2,268 applied and 27 safety-rejected, with no missing acknowledgments or
+  terminal statuses. No healthy timeout/publication failure or boundary
+  command remained. Forty-five post-loss publication failures were persisted;
+  all nine signals entered fallback.
+- `sim/output/r3-final-300s-simkill240-repeat-20261201-174202/`: repeat also
+  reached 300 with broker loss at 240. All 2,223 healthy-period commands
+  reconciled (2,205 applied, 18 safety-rejected); no missing acknowledgments
+  or statuses, no boundary commands, 45 post-loss publication failures, and
+  fallback for all nine signals.
+
+In the two 300-second runs, maximum observed SQLite queue wait was 328 ms and
+344 ms, respectively; maximum batch write times were 297 ms and 282 ms. This
+supports the persistence-backlog diagnosis and verifies stable native-process
+integration, but does not close the Docker Compose acceptance gate or explain
+the unavailable remote CI broker stderr/exit code.
+
+Bridge timing evidence also shows no long-running per-tick operation in the
+healthy interval: pending-command snapshots peaked at 18 commands, individual
+command application at 31 ms, snapshot batch processing at 79 ms, SUMO
+simulation steps at 16 ms, and TraCI queries at 47 ms. The first 300-second
+run's maximum complete tick was 422 ms; MQTT callbacks peaked at 16 ms.
+
+An initial 60-second rerun stopped before simulation startup because SUMO 1.28
+ships bundled TraCI with the placeholder `__version__="0.0.0"`. The version
+check was corrected to accept that sentinel only when TraCI and matching
+sumolib are co-located in the same SUMO `tools` directory; the rerun then
+passed. The Linux CI run used SUMO 1.25.0 and completed its 450 seed-100 trips,
+but its Mosquitto startup failure remains unconfirmed pending a remote rerun.
+Docker remains unavailable because WSL is not installed and Docker's Linux
+engine returns HTTP 500; see the administrator action in the handover.

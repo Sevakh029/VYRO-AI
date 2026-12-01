@@ -31,11 +31,11 @@ Remains unresolved:
 
 - the heavy scenario did not drain and is blocked by invalid/no-valid-route
   warnings and backlog;
-- Docker Desktop/WSL administrator setup remains blocked, so Compose startup and
-  Docker M1 acceptance remain unexecuted;
-- the real 60-second all-signal run passed, but the latest five-minute live run
-  failed its healthy-operation command reconciliation gate. Five commands were
-  missing acknowledgments/statuses in the preserved failure database.
+- Docker Desktop/WSL administrator setup remains blocked, so Compose startup
+  and Docker M1 acceptance remain unexecuted;
+- GitHub Actions run `46622484264`, job `142555547329`, still lacks broker
+  stderr/exit-code evidence for `local Mosquitto exited`; no authorized rerun
+  has been made.
 
 The downloadable evidence archive is a local session artifact, not committed to
 the repository. Attach it to the eventual GitHub review manually if desired.
@@ -46,44 +46,52 @@ remain in ignored `sim/output/`.
 ## Executive decision
 
 **D03 and D04 are not fully complete. Do not tag v0.2, push, merge, or declare
-M1 complete.** Current verified work and blockers:
+M1 complete.** Native-process integrations are stable, but the mandatory
+Docker gate and remote CI broker diagnosis remain open:
 
 1. Docker Compose model validation passes while Docker Desktop's Linux engine
-   cannot start, so D04.08 and the Docker requirement in D04.13 are blocked.
-2. The 60-second native-process live run published 333 healthy-interval
-   commands; 324 were applied and nine were in flight at broker shutdown.
-   Those nine later persisted as timeouts without fabricated acknowledgments;
-   36 post-loss publication failures were persisted and all nine signals
-   entered fixed-time fallback.
-3. The five-minute native-process run failed before broker shutdown when
-   commands remained unreconciled; no five-minute pass is claimed.
+   returns HTTP 500. `wsl --status` reports WSL is not installed. An
+   administrator must run `wsl --install` from elevated PowerShell and restart
+   when prompted before Docker Compose acceptance can run.
+2. The native 60-second run reconciled all 351 healthy commands (all applied),
+   persisted 45 post-loss publication failures, and verified fallback for all
+   nine signals.
+3. Two native 300-second runs killed the broker at simulation time 240 and
+   reached time 300. They reconciled all 2,295 (2,268 applied, 27
+   safety-rejected) and 2,223 (2,205 applied, 18 safety-rejected) healthy
+   commands, with no missing acknowledgments/statuses or boundary commands.
+   Each persisted 45 post-loss publication failures and verified fallback on
+   all nine signals. These are not Docker acceptance.
 4. The real 1.5× heavy-demand run did not drain by 1,800 seconds; its validator
    now rejects unfinished trips but the network/routing defect remains open.
 5. Yerevan signals have one actual green phase each, so no genuine competing
    phase optimization is evidenced.
-6. CI compatibility, D03.09–D03.12, experiment provenance, and SQLite event
+6. Earlier stalls correlated with SQLite queue pressure. Batched transactions
+   reduced measured max queue waits from more than 15 seconds to 328/344 ms in
+   the two successful five-minute runs. This supports, but does not prove, the
+   persistence-backlog root cause.
+7. CI compatibility, D03.09–D03.12, experiment provenance, and SQLite event
    timestamps have been remediated and tested; D03/D04 details are in the
    status docs/register. No issue IDs were created.
-7. `TUNING_SEEDS=(1,2,3,4,5)`, `TEST_SEEDS=100–109`, and
-   `HELD_OUT_SEEDS=1000–1019`; no held-out seed was used.
+8. `TUNING_SEEDS=100–109` and `HELD_OUT_SEEDS=1000–1019`; no held-out seed
+   was used.
 
 ## Verification commands actually run
 
 | Command | Result |
 |---|---|
-| `pytest -q` | 243 passed, 1 skipped. Live opt-in environment variable was unset. |
-| `python -m ruff check .` | Passed. |
+| `pytest -q` | 254 passed, 1 skipped. Live opt-in environment variable was unset. |
+| `ruff check .` | Passed. |
 | `python -m pyright sim\headless_runner.py sim\build_comparison_csv.py sim\tripinfo_to_metrics.py` | 0 errors. A repository-wide pyright invocation still reports existing errors outside these focused files. |
 | `npm run lint` in `dashboard/` | Passed. |
-| `npm test -- --run` in `dashboard/` | 11 test files, 35 tests passed. |
+| `npm test` in `dashboard/` | 11 test files, 38 tests passed. |
 | `npm run build` in `dashboard/` | TypeScript check and Vite production build passed. |
 | `docker compose config --quiet` | Passed; this validates configuration only, not service startup. |
 | `docker compose up -d --build` | Failed because Docker Desktop Linux-engine API `/_ping` returned HTTP 500. |
 | `docker info --format '{{.ServerVersion}}'` | Failed with the Docker API response reproduced below. |
 | `python sim\run_demand_scenario.py --seed 100 --scenario heavy --output-dir sim\output\d03-heavy-seed100 --additional-files sim\plans\yerevan_v0_webster.add.xml` | Real SUMO ran to 1,800 s and failed drain validation; exact counts below. |
 
-The current successful 60-second run and the failed five-minute attempt used
-these exact commands:
+The historical Round 2 runs used these exact commands:
 
 ```powershell
 python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-60s-20261201-f
@@ -91,9 +99,17 @@ python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtim
 python scripts/run_m1_live.py --live-seconds 300 --broker-kill-after 240 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-300s-20261201-g
 ```
 
-The harness used local Mosquitto, FastAPI, Vite, and SUMO processes rather than
-Docker. The first run passed; the second stopped during healthy-operation
-reconciliation and did not reach broker shutdown.
+The Round 3 final-code commands were:
+
+```powershell
+python scripts\run_m1_live.py --live-seconds 60 --broker-kill-after 40 --output-dir sim\output\r3-final-60s-simkill40-20261201-173408
+python scripts\run_m1_live.py --live-seconds 300 --broker-kill-after 240 --output-dir sim\output\r3-final-300s-simkill240-first-20261201-173541
+python scripts\run_m1_live.py --live-seconds 300 --broker-kill-after 240 --output-dir sim\output\r3-final-300s-simkill240-repeat-20261201-174202
+```
+
+These runs used local authenticated Mosquitto, FastAPI, Vite, and SUMO
+processes, not Docker. Earlier Round 2 failures and all final evidence remain
+preserved under `sim/output/`.
 
 The six 1,800-second experiment metadata files preserve inputs and parameters,
 but not the original terminal command transcript. A reproducible command
@@ -147,7 +163,58 @@ Earlier experiment directories remain preserved as historical evidence. The
 automated repeated-seed test uses a fake runner; actual metric reproducibility
 was separately checked on real SUMO runs.
 
-## Current Round 2 live acceptance evidence
+## Round 3 native-process integrations (not Docker acceptance)
+
+The original Round 2 failure at simulation time 24 seconds and intermediate
+failures remain preserved. Earlier failures accumulated over 1,300 SQLite
+writes and more than 15 seconds of queue wait while acknowledgment callbacks
+continued to complete. The strongest supported root cause is SQLite writer
+backlog from separate transactions per asynchronous record. The final logger
+uses bounded batches of up to 64 writes with per-write savepoints and preserves
+individual record/error semantics.
+
+Final evidence:
+
+- The 60-second run reached SUMO time 60 and killed the broker at time 40.
+  It reconciled 351/351 healthy commands (all applied), had zero missing
+  terminal statuses, persisted 45 post-loss publication failures, and verified
+  fallback on all nine signals.
+- The first 300-second run reached time 300 and killed the broker at time 240.
+  It reconciled 2,295/2,295 healthy commands (2,268 applied, 27
+  safety-rejected), with no shutdown-boundary commands, 45 post-loss
+  publication failures, and fallback for all nine signals.
+- The repeat 300-second run reached time 300 and killed the broker at time 240.
+  It reconciled 2,223/2,223 healthy commands (2,205 applied, 18
+  safety-rejected), with no shutdown-boundary commands, 45 post-loss
+  publication failures, and fallback for all nine signals.
+
+The maximum SQLite queue waits in the 300-second runs were 328 ms and 344 ms.
+This supports the backlog diagnosis, though it does not prove that the earlier
+one-off backend telemetry gap had no other contributing cause. These runs
+used native Windows processes, not the mandatory Docker Compose environment.
+Bridge instrumentation in the healthy period measured a maximum 18-command
+snapshot, 31 ms per command application, 79 ms for a snapshot batch, 16 ms per
+SUMO step, 47 ms for a TraCI query, and 16 ms for MQTT callbacks. The first
+300-second run's maximum complete tick was 422 ms.
+
+The dashboard now displays authoritative backend lifecycle events and uses
+backend timeout configuration rather than a hardcoded 30-second timeout.
+`cross-spawn@7.0.6` was a dev-only transitive dependency through ESLint; the
+production dependency tree contains no copy. The lockfile resolves 7.1.2, and
+`npm ci`/`npm audit` report zero vulnerabilities. Seed terminology is restored
+to MVP tuning/evaluation seeds 100–109 and final held-out seeds 1000–1019;
+none of the held-out seeds was used.
+
+GitHub Actions run `46622484264`, job `142555547329`, still has no broker log
+or subprocess exit code in its evidence, so the exact Linux Mosquitto startup
+failure remains unconfirmed. The harness now performs authenticated
+readiness checks and captures sanitized startup diagnostics; remote
+verification still requires an authorized CI rerun. Local SUMO 1.28.0 and
+sumolib 1.28.0 are compatible; bundled TraCI's `0.0.0` placeholder is accepted
+only when both tools share the same SUMO `tools` directory. Docker Compose
+acceptance remains blocked by the WSL administrator requirement below.
+
+## Historical Round 2 live evidence
 
 ### Successful 60-second run
 
@@ -157,9 +224,9 @@ Exact command:
 python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-60s-20261201-f
 ```
 
-Current final-code evidence directory:
+Round 2 final-code evidence directory:
 `sim/output/r2-live-60s-20261201-h/`. The `-f` directory is an earlier
-successful run retained as evidence.
+successful run retained as historical evidence.
 
 | Metric | Result |
 |---|---:|
@@ -266,12 +333,10 @@ VYRO_RUN_MQTT_E2E=1 pytest sim\tests\test_sumo_mqtt_control_e2e.py -q
 Result: **1 passed**. The temporary broker was stopped after the test. This
 does not replace the five-minute all-signal gate.
 
-The successful current harness covers all nine signals and per-command
-reconciliation during a 40-second healthy interval, then verifies post-loss
-fallback for each signal. It is a 60-second native-process run, not the
-five-minute Docker Compose gate; the configured five-minute native-process
-attempt failed before broker shutdown. The one-signal opt-in pytest remains
-distinct.
+This historical 60-second harness run covers all nine signals and the
+40-second healthy interval, then verifies post-loss fallback for each signal.
+The Round 3 runs above supersede it for per-command reconciliation. The
+one-signal opt-in pytest remains distinct from both.
 
 ## Heavy-demand evidence
 
@@ -318,20 +383,16 @@ request returned 500 Internal Server Error for API route and version http://%2F%
 
 The Compose attempt also failed while pinging the Docker Desktop Linux engine
 with HTTP 500. `docker compose config --quiet` succeeds because it does not
-need a running daemon. The WSL/Virtual Machine Platform feature-enablement
-attempt failed because the shell lacks elevation.
-
-Required administrator action in elevated PowerShell:
+need a running daemon. `wsl --status` reports that WSL is not installed. Required human action: from
+elevated PowerShell, run the standard WSL installer and restart when prompted:
 
 ```powershell
-dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart
-dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart
+wsl --install
 ```
 
-Reboot, then run:
+After restart, start Docker Desktop and verify the engine:
 
 ```powershell
-wsl --install --no-distribution
 docker info
 docker compose up -d --build
 docker compose ps
