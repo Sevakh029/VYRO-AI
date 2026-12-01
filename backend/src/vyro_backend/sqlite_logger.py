@@ -1,16 +1,28 @@
 import json
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
+from time import monotonic, sleep
 
 from .schemas import ControllerAck, SignalCommand
 from .timestamps import utc_now
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _PendingWrite:
+    topic: str
+    operation: Callable[[sqlite3.Connection], int]
+    future: Future[int]
+    submitted_at: float
+    queued: int
 
 
 class SQLiteMessageLogger:
@@ -29,9 +41,134 @@ class SQLiteMessageLogger:
         self.last_error: str | None = None
         self._initialized = False
         self._initialization_lock = Lock()
+        self._queue_lock = Lock()
+        self._pending_write_count = 0
+        self._write_batch: list[_PendingWrite] = []
+        self._write_batch_scheduled = False
         self.retention_limit = int(
             __import__("os").getenv("VYRO_LOG_RETENTION_LIMIT", "100000")
         )
+
+    @contextmanager
+    def _write_connection(
+        self,
+        connection: sqlite3.Connection | None,
+    ) -> Iterator[sqlite3.Connection]:
+        if connection is not None:
+            yield connection
+            return
+        with closing(sqlite3.connect(self.database_path)) as owned_connection:
+            owned_connection.execute("PRAGMA busy_timeout = 5000")
+            with owned_connection:
+                yield owned_connection
+
+    def _submit_persistence(
+        self,
+        topic: str,
+        operation: Callable[[sqlite3.Connection], int],
+    ) -> Future[int]:
+        submitted_at = monotonic()
+        future: Future[int] = Future()
+        future.add_done_callback(
+            lambda completed: self._report_async_failure(topic, completed)
+        )
+        with self._queue_lock:
+            self._pending_write_count += 1
+            queued = self._pending_write_count
+            self._write_batch.append(
+                _PendingWrite(
+                    topic=topic,
+                    operation=operation,
+                    future=future,
+                    submitted_at=submitted_at,
+                    queued=queued,
+                )
+            )
+            if not self._write_batch_scheduled:
+                self._write_batch_scheduled = True
+                try:
+                    self._executor.submit(self._flush_write_batch)
+                except Exception as exc:
+                    self._write_batch.pop()
+                    self._write_batch_scheduled = False
+                    self._pending_write_count -= 1
+                    future.set_exception(exc)
+        return future
+
+    def _flush_write_batch(self) -> None:
+        sleep(0.01)
+        while True:
+            with self._queue_lock:
+                batch = self._write_batch[:64]
+                del self._write_batch[: len(batch)]
+                if not batch:
+                    self._write_batch_scheduled = False
+                    return
+
+            started_at = monotonic()
+            results: list[int | None] = [None] * len(batch)
+            failures: list[Exception | None] = [None] * len(batch)
+            try:
+                self.initialize()
+                with self._write_connection(None) as connection:
+                    connection.execute("BEGIN")
+                    for index, item in enumerate(batch):
+                        savepoint = f"write_{index}"
+                        connection.execute(f"SAVEPOINT {savepoint}")
+                        try:
+                            results[index] = item.operation(connection)
+                        except Exception as exc:
+                            failures[index] = exc
+                            connection.execute(f"ROLLBACK TO {savepoint}")
+                        finally:
+                            connection.execute(f"RELEASE {savepoint}")
+            except Exception as exc:
+                for index, failure in enumerate(failures):
+                    if failure is None:
+                        failures[index] = exc
+
+            finished_at = monotonic()
+            with self._queue_lock:
+                self._pending_write_count -= len(batch)
+                remaining = self._pending_write_count
+
+            for index, item in enumerate(batch):
+                failure = failures[index]
+                if failure is not None:
+                    item.future.set_exception(failure)
+                elif results[index] is not None:
+                    item.future.set_result(results[index])
+                else:
+                    item.future.set_exception(
+                        RuntimeError("SQLite batch completed without a write result")
+                    )
+                if item.topic.startswith("vyro/v1/controller/"):
+                    logger.info(
+                        "sqlite_persistence topic=%s queue_depth=%d "
+                        "queued_at_submit=%d queue_wait_ms=%.3f write_ms=%.3f",
+                        item.topic,
+                        remaining,
+                        item.queued,
+                        (started_at - item.submitted_at) * 1000,
+                        (finished_at - started_at) * 1000,
+                    )
+
+            with self._queue_lock:
+                if self._closed:
+                    continue
+                if self._write_batch:
+                    try:
+                        self._executor.submit(self._flush_write_batch)
+                    except Exception as exc:
+                        failed_batch = self._write_batch
+                        self._write_batch = []
+                        self._write_batch_scheduled = False
+                        self._pending_write_count -= len(failed_batch)
+                        for item in failed_batch:
+                            item.future.set_exception(exc)
+                    return
+                self._write_batch_scheduled = False
+                return
 
     def initialize(self) -> None:
         if self._initialized:
@@ -41,8 +178,9 @@ class SQLiteMessageLogger:
                 return
             try:
                 self.database_path.parent.mkdir(parents=True, exist_ok=True)
-                with sqlite3.connect(self.database_path) as connection:
+                with closing(sqlite3.connect(self.database_path)) as connection, connection:
                     connection.execute("PRAGMA busy_timeout = 5000")
+                    connection.execute("PRAGMA journal_mode = WAL")
                     connection.execute(
                         """
                         CREATE TABLE IF NOT EXISTS received_messages (
@@ -159,16 +297,17 @@ class SQLiteMessageLogger:
         *,
         valid: bool = False,
         error: str | None = None,
+        timestamp: datetime | None = None,
+        connection: sqlite3.Connection | None = None,
     ) -> int:
         self.initialize()
-        timestamp = self._received_at()
+        timestamp = timestamp or self._received_at()
         if timestamp.tzinfo is None or timestamp.utcoffset() is None:
             raise ValueError("received_at must be timezone-aware")
         received_at = timestamp.astimezone(UTC).isoformat()
         schema_version = self._extract_schema_version(payload)
         try:
-            with sqlite3.connect(self.database_path) as connection:
-                connection.execute("PRAGMA busy_timeout = 5000")
+            with self._write_connection(connection) as connection:
                 cursor = connection.execute(
                     """
                     INSERT INTO received_messages
@@ -186,30 +325,36 @@ class SQLiteMessageLogger:
                 )
                 if cursor.lastrowid is None:
                     raise RuntimeError("SQLite did not return an ID for the inserted message")
-                connection.execute(
-                    """
-                    DELETE FROM received_messages
-                    WHERE id NOT IN (
-                        SELECT id FROM received_messages
-                        ORDER BY id DESC
-                        LIMIT ?
+                if cursor.lastrowid > max(1, self.retention_limit):
+                    connection.execute(
+                        """
+                        DELETE FROM received_messages
+                        WHERE id NOT IN (
+                            SELECT id FROM received_messages
+                            ORDER BY id DESC
+                            LIMIT ?
+                        )
+                        """,
+                        (max(1, self.retention_limit),),
                     )
-                    """,
-                    (max(1, self.retention_limit),),
-                )
                 return cursor.lastrowid
         except sqlite3.Error as exc:
             self.last_error = str(exc)
             logger.exception("Failed to persist MQTT message from topic %s", topic)
             raise
 
-    def log_command(self, command: SignalCommand) -> int:
+    def log_command(
+        self,
+        command: SignalCommand,
+        published_at: datetime | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> int:
         self.initialize()
-        published_at = datetime.now(UTC)
+        published_at = published_at or datetime.now(UTC)
         payload = command.model_dump_json(by_alias=True).encode("utf-8")
         try:
-            with sqlite3.connect(self.database_path) as connection:
-                connection.execute("PRAGMA busy_timeout = 5000")
+            with self._write_connection(connection) as connection:
                 cursor = connection.execute(
                     """
                     INSERT OR IGNORE INTO published_commands
@@ -242,13 +387,18 @@ class SQLiteMessageLogger:
             logger.exception("Failed to persist published command %s", command.command_id)
             raise
 
-    def log_acknowledgement(self, ack: ControllerAck) -> int:
+    def log_acknowledgement(
+        self,
+        ack: ControllerAck,
+        received_at: datetime | None = None,
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> int:
         self.initialize()
-        received_at = datetime.now(UTC)
+        received_at = received_at or datetime.now(UTC)
         payload = ack.model_dump_json(by_alias=True).encode("utf-8")
         try:
-            with sqlite3.connect(self.database_path) as connection:
-                connection.execute("PRAGMA busy_timeout = 5000")
+            with self._write_connection(connection) as connection:
                 cursor = connection.execute(
                     """
                     INSERT OR IGNORE INTO received_acknowledgments
@@ -282,11 +432,15 @@ class SQLiteMessageLogger:
             logger.exception("Failed to persist acknowledgment %s", ack.command_id)
             raise
 
-    def log_decision(self, decision: dict[str, object]) -> int:
+    def log_decision(
+        self,
+        decision: dict[str, object],
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> int:
         self.initialize()
         try:
-            with sqlite3.connect(self.database_path) as connection:
-                connection.execute("PRAGMA busy_timeout = 5000")
+            with self._write_connection(connection) as connection:
                 cursor = connection.execute(
                     """
                     INSERT INTO controller_decisions
@@ -311,17 +465,34 @@ class SQLiteMessageLogger:
             logger.exception("Failed to persist controller decision")
             raise
 
-    def log_acknowledgement_status(self, status: dict[str, object]) -> int:
+    def log_acknowledgement_status(
+        self,
+        status: dict[str, object],
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> int:
         self.initialize()
+        timestamp_value = status.get("timestamp")
+        timestamp = (
+            datetime.fromisoformat(str(timestamp_value))
+            if timestamp_value is not None
+            else datetime.now(UTC)
+        )
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise ValueError("acknowledgement status timestamp must be timezone-aware")
+        timestamp = timestamp.astimezone(UTC)
         ack = status.get("ack")
         command_id = (
-            str(ack.get("command_id"))
-            if isinstance(ack, dict) and ack.get("command_id") is not None
-            else None
+            str(status.get("command_id"))
+            if status.get("command_id") is not None
+            else (
+                str(ack.get("command_id"))
+                if isinstance(ack, dict) and ack.get("command_id") is not None
+                else None
+            )
         )
         try:
-            with sqlite3.connect(self.database_path) as connection:
-                connection.execute("PRAGMA busy_timeout = 5000")
+            with self._write_connection(connection) as connection:
                 cursor = connection.execute(
                     """
                     INSERT INTO acknowledgement_statuses
@@ -333,7 +504,7 @@ class SQLiteMessageLogger:
                         str(status["status"]),
                         str(status.get("reason", "")),
                         json.dumps(status),
-                        datetime.now(UTC).isoformat(),
+                        timestamp.isoformat(),
                     ),
                 )
                 if cursor.lastrowid is None:
@@ -347,36 +518,40 @@ class SQLiteMessageLogger:
     def log_command_async(self, command: SignalCommand) -> Future[int]:
         if self._closed:
             self._reopen()
-        future = self._executor.submit(self.log_command, command)
-        future.add_done_callback(
-            lambda completed: self._report_async_failure(
-                "vyro/v1/controller/command",
-                completed,
-            )
+        published_at = datetime.now(UTC)
+        future = self._submit_persistence(
+            "vyro/v1/controller/command",
+            lambda connection: self.log_command(
+                command,
+                published_at,
+                connection=connection,
+            ),
         )
         return future
 
     def log_acknowledgement_async(self, ack: ControllerAck) -> Future[int]:
         if self._closed:
             self._reopen()
-        future = self._executor.submit(self.log_acknowledgement, ack)
-        future.add_done_callback(
-            lambda completed: self._report_async_failure(
-                "vyro/v1/controller/ack",
-                completed,
-            )
+        received_at = datetime.now(UTC)
+        future = self._submit_persistence(
+            "vyro/v1/controller/ack",
+            lambda connection: self.log_acknowledgement(
+                ack,
+                received_at,
+                connection=connection,
+            ),
         )
         return future
 
     def log_decision_async(self, decision: dict[str, object]) -> Future[int]:
         if self._closed:
             self._reopen()
-        future = self._executor.submit(self.log_decision, decision)
-        future.add_done_callback(
-            lambda completed: self._report_async_failure(
-                "vyro/v1/controller/decision",
-                completed,
-            )
+        future = self._submit_persistence(
+            "vyro/v1/controller/decision",
+            lambda connection: self.log_decision(
+                decision,
+                connection=connection,
+            ),
         )
         return future
 
@@ -386,12 +561,16 @@ class SQLiteMessageLogger:
     ) -> Future[int]:
         if self._closed:
             self._reopen()
-        future = self._executor.submit(self.log_acknowledgement_status, status)
-        future.add_done_callback(
-            lambda completed: self._report_async_failure(
-                "vyro/v1/controller/ack",
-                completed,
-            )
+        timestamped_status = {
+            **status,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        future = self._submit_persistence(
+            "vyro/v1/controller/ack",
+            lambda connection: self.log_acknowledgement_status(
+                timestamped_status,
+                connection=connection,
+            ),
         )
         return future
 
@@ -405,26 +584,30 @@ class SQLiteMessageLogger:
     ) -> Future[int]:
         if self._closed:
             self._reopen()
-
-        def persist() -> int:
-            try:
-                return self.log_message(topic, payload, valid=valid, error=error)
-            except sqlite3.Error as exc:
-                raise exc
-
-        future = self._executor.submit(persist)
-        future.add_done_callback(
-            lambda completed: self._report_async_failure(topic, completed)
+        timestamp = self._received_at()
+        return self._submit_persistence(
+            topic,
+            lambda connection: self.log_message(
+                topic,
+                payload,
+                valid=valid,
+                error=error,
+                timestamp=timestamp,
+                connection=connection,
+            ),
         )
-        return future
 
     def _reopen(self) -> None:
         self._executor = ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="vyro-sqlite-logger",
         )
-        self._closed = False
         self._initialized = False
+        with self._queue_lock:
+            self._closed = False
+            self._write_batch = []
+            self._write_batch_scheduled = False
+            self._pending_write_count = 0
 
     def _report_async_failure(self, topic: str, future: Future[int]) -> None:
         try:
@@ -441,13 +624,26 @@ class SQLiteMessageLogger:
                 )
 
     def flush(self, timeout: float | None = None) -> None:
-        future = self._executor.submit(lambda: None)
-        future.result(timeout=timeout)
+        deadline = None if timeout is None else monotonic() + timeout
+        self._executor.submit(lambda: None).result(timeout=timeout)
+        while True:
+            with self._queue_lock:
+                pending = self._pending_write_count
+            if pending == 0:
+                return
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("SQLite persistence queue did not drain")
+                sleep(min(0.01, remaining))
+            else:
+                sleep(0.01)
 
     def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
+        with self._queue_lock:
+            self._closed = True
         self._executor.shutdown(wait=True, cancel_futures=False)
 
     @staticmethod

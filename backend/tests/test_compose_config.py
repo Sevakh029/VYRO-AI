@@ -13,6 +13,17 @@ def test_compose_starts_authenticated_mosquitto_before_backend() -> None:
     assert "backend:" in compose
     assert 'MQTT_USERNAME: ${MQTT_USERNAME:?Set MQTT_USERNAME in .env}' in compose
     assert 'MQTT_PASSWORD: ${MQTT_PASSWORD:?Set MQTT_PASSWORD in .env}' in compose
+    assert (
+        "VYRO_CONTROLLED_SIGNAL_IDS: ${VYRO_CONTROLLED_SIGNAL_IDS:-"
+        "11144080253,11144080256,11144080257,11282037248,12133698754,"
+        "12133698755,12133698756,12133698757,3835488429}"
+    ) in compose
+    backend_dockerfile = (PROJECT_ROOT / "backend" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    assert "COPY sim/signals.json ./sim/signals.json" in backend_dockerfile
+    assert "COPY backend/logging.json ./logging.json" in backend_dockerfile
+    assert '"--log-config", "/app/logging.json"' in backend_dockerfile
     assert "condition: service_healthy" in compose
     assert "127.0.0.1:1884:1883" in compose
     assert "127.0.0.1:8000:8000" in compose

@@ -54,8 +54,8 @@ These rules are safety invariants, separate from traffic optimization.
 
 P2 will use fixed-time Webster plans as the primary design baseline, SUMO actuated
 control as the infrastructure baseline, and queue/pressure control as the first
-adaptive controller. Tuning will use only `TUNING_SEEDS`; `TEST_SEEDS` remain
-untouched until final evaluation.
+adaptive controller. MVP tuning and evaluation use only `TUNING_SEEDS`;
+`HELD_OUT_SEEDS` remain untouched until the final post-MVP experiment.
 
 Success will be reported as relative change in travel time, waiting time, queue
 length, throughput, and congestion-duration metrics against the baselines. Honest

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from sim.sumo_mqtt_bridge import (
     NetworkProjection,
     SumoMqttBridge,
     load_network,
+    validate_sumo_tool_versions,
 )
 
 
@@ -56,6 +58,10 @@ class FakeVehicleAPI:
     def getAngle(self, vehicle_id: str) -> float:
         del vehicle_id
         return 90.0
+
+    def getRoadID(self, vehicle_id: str) -> str:
+        del vehicle_id
+        return "edge-1"
 
 
 class FakeTraCI:
@@ -95,6 +101,7 @@ class FakeTrafficLightAPI:
     def __init__(self) -> None:
         self.phase = 0
         self.calls: list[tuple[str, int]] = []
+        self.duration_calls: list[tuple[str, float]] = []
         self.program = "fixed-time"
         self.program_calls: list[tuple[str, str]] = []
 
@@ -102,9 +109,16 @@ class FakeTrafficLightAPI:
         del signal_id
         return self.phase
 
+    def getSpentDuration(self, signal_id: str) -> float:
+        del signal_id
+        return 90.0
+
     def setPhase(self, signal_id: str, phase_id: int) -> None:
         self.calls.append((signal_id, phase_id))
         self.phase = phase_id
+
+    def setPhaseDuration(self, signal_id: str, duration: float) -> None:
+        self.duration_calls.append((signal_id, duration))
 
     def getProgram(self, signal_id: str) -> str:
         del signal_id
@@ -118,6 +132,20 @@ class FakeTrafficLightAPI:
 class FakePhaseTraCI:
     def __init__(self) -> None:
         self.trafficlight = FakeTrafficLightAPI()
+
+
+def test_bridge_publishes_edge_id_with_vehicle_state() -> None:
+        client = FakeMQTTClient()
+        bridge = SumoMqttBridge(
+            NetworkProjection(lambda x, y: (44.492, 40.206)),
+            client,  # type: ignore[arg-type]
+        )
+        bridge.connected = True
+
+        bridge.publish_positions(FakeTraCI())
+
+        state = VehicleState.model_validate_json(client.published[0][1])
+        assert state.edge_id == "edge-1"
 
 
 class FakeIntersectionTraCI:
@@ -214,7 +242,7 @@ def test_bridge_loads_default_signals_configuration() -> None:
         FakeMQTTClient(),  # type: ignore[arg-type]
     )
 
-    assert bridge.signals["11144080253"] == (0,)
+    assert bridge.signals["11144080253"] == (0, 1, 2)
 
 
 def test_bridge_reports_missing_signals_configuration(tmp_path: Path) -> None:
@@ -260,7 +288,24 @@ def test_paho_v2_connect_callback_sets_connection_state() -> None:
     bridge.on_connect(client, None, None, FakeReasonCode(False), None)  # type: ignore[arg-type]
 
     assert bridge.connected is True
+    assert bridge._active_callbacks == {}
     bridge.wait_until_connected(timeout=0)
+
+
+def test_callback_tracking_clears_active_operation_after_exit() -> None:
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)),
+        FakeMQTTClient(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(RuntimeError, match="callback failed"):
+        with bridge._track_callback("message"):
+            assert [name for name, _ in bridge._active_callbacks.values()] == [
+                "message"
+            ]
+            raise RuntimeError("callback failed")
+
+    assert bridge._active_callbacks == {}
 
 
 def test_paho_v2_failed_connect_callback_keeps_bridge_disconnected() -> None:
@@ -424,6 +469,54 @@ def test_bridge_applies_valid_phase(tmp_path: Path) -> None:
 
     assert result["applied"] is True
     assert traci.trafficlight.calls == [("signal-1", 1)]
+    assert traci.trafficlight.duration_calls == [("signal-1", 15.0)]
+
+
+def test_bridge_rejects_unsafe_direct_green_to_green_transition(
+    tmp_path: Path,
+) -> None:
+    signals_file = tmp_path / "signals.json"
+    signals_file.write_text(
+        json.dumps(
+            [
+                {
+                    "signal_id": "signal-1",
+                    "valid_phase_indices": [0, 3],
+                    "lanes": ["north_0", "east_0"],
+                    "phase_detectors": {"0": ["north"], "3": ["east"]},
+                    "phases": [
+                        {"index": 0, "state": "G", "duration_s": 30, "min_green_s": 5},
+                        {"index": 1, "state": "y", "duration_s": 2},
+                        {"index": 2, "state": "r", "duration_s": 1},
+                        {"index": 3, "state": "g", "duration_s": 30, "min_green_s": 5},
+                        {"index": 4, "state": "y", "duration_s": 2},
+                        {"index": 5, "state": "r", "duration_s": 1},
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)),
+        FakeMQTTClient(),  # type: ignore[arg-type]
+        signals_file=signals_file,
+    )
+    traci = FakePhaseTraCI()
+    command = SignalCommand(
+        command_id="unsafe-transition",
+        signal_id="signal-1",
+        phase=3,
+        hold_s=5,
+        reason="test",
+        ts_utc=datetime(2026, 11, 24, 12, tzinfo=UTC),
+    )
+
+    result = bridge.apply_phase_command(traci, command)
+
+    assert result["applied"] is False
+    assert "phase transition is not configured" in result["reason"]
+    assert traci.trafficlight.calls == []
 
 
 def test_bridge_does_not_restart_the_current_phase(tmp_path: Path) -> None:
@@ -555,3 +648,155 @@ def test_bridge_processes_mqtt_phase_commands_and_publishes_ack(
     assert ack.hold_s == 15.0
     assert ack.applied is expected_applied
     assert expected_reason in ack.reason
+
+
+def test_bridge_processes_only_the_queue_snapshot_for_each_tick(
+    tmp_path: Path,
+) -> None:
+    signals_file = tmp_path / "signals.json"
+    signals_file.write_text(
+        '[{"signal_id":"signal-1","valid_phase_indices":[0,1]}]',
+        encoding="utf-8",
+    )
+    client = FakeMQTTClient()
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)),
+        client,  # type: ignore[arg-type]
+        signals_file=signals_file,
+    )
+    traci = FakePhaseTraCI()
+    bridge.set_traci(traci)
+    bridge.on_connect(client, None, None, FakeReasonCode(False), None)  # type: ignore[arg-type]
+    commands = [
+        SignalCommand(
+            signal_id="signal-1",
+            phase=phase,
+            hold_s=15.0,
+            reason="queue_pressure",
+            ts_utc=datetime(2026, 11, 24, 12, tzinfo=UTC),
+            command_id=f"command-{phase}",
+        )
+        for phase in (1, 0)
+    ]
+    for command in commands[:1]:
+        bridge.on_message(
+            client,
+            None,
+            SimpleNamespace(
+                topic=COMMAND_TOPIC,
+                payload=command.model_dump_json().encode(),
+            ),
+        )
+
+    original_apply = bridge.apply_phase_command
+    enqueued = False
+
+    def enqueue_during_apply(*args: object, **kwargs: object) -> dict[str, object]:
+        nonlocal enqueued
+        result = original_apply(*args, **kwargs)  # type: ignore[arg-type]
+        if not enqueued:
+            enqueued = True
+            bridge.on_message(
+                client,
+                None,
+                SimpleNamespace(
+                    topic=COMMAND_TOPIC,
+                    payload=commands[1].model_dump_json().encode(),
+                ),
+            )
+        return result
+
+    bridge.apply_phase_command = enqueue_during_apply  # type: ignore[method-assign]
+
+    assert bridge.process_pending_commands() == 1
+    assert bridge.pending_command_count == 1
+    assert bridge.process_pending_commands() == 1
+    assert bridge.pending_command_count == 0
+    acknowledgments = [
+        ControllerAck.model_validate_json(payload)
+        for topic, payload, _ in client.published
+        if topic == ACK_TOPIC
+    ]
+    assert [ack.command_id for ack in acknowledgments] == [
+        "command-1",
+        "command-0",
+    ]
+
+
+def test_sumo_binary_and_python_tool_versions_must_match(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(
+        "sim.sumo_mqtt_bridge.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(stdout="Eclipse SUMO sumo 1.28.0\n"),
+    )
+
+    assert validate_sumo_tool_versions(
+        Path("sumo"),
+        SimpleNamespace(__version__="1.28.0"),
+        SimpleNamespace(__version__="1.28.0"),
+    ) == "1.28.0"
+    with pytest.raises(RuntimeError, match="SUMO tool version mismatch"):
+        validate_sumo_tool_versions(
+            Path("sumo"),
+            SimpleNamespace(__version__="1.28.0"),
+            SimpleNamespace(__version__="1.25.0"),
+        )
+    with pytest.raises(RuntimeError, match="SUMO tool version mismatch"):
+        validate_sumo_tool_versions(
+            Path("sumo"),
+            SimpleNamespace(__version__="1.25.0"),
+            SimpleNamespace(__version__="1.28.0"),
+        )
+
+    tools = tmp_path / "tools"
+    traci_package = tools / "traci"
+    sumolib_package = tools / "sumolib"
+    traci_package.mkdir(parents=True)
+    sumolib_package.mkdir()
+    assert validate_sumo_tool_versions(
+        Path("sumo"),
+        SimpleNamespace(
+            __version__="0.0.0",
+            __file__=str(traci_package / "__init__.py"),
+        ),
+        SimpleNamespace(
+            __version__="1.28.0",
+            __file__=str(sumolib_package / "__init__.py"),
+        ),
+    ) == "1.28.0"
+    with pytest.raises(RuntimeError, match="SUMO tool version mismatch"):
+        validate_sumo_tool_versions(
+            Path("sumo"),
+            SimpleNamespace(__version__="0.0.0"),
+            SimpleNamespace(__version__="1.28.0"),
+        )
+
+
+def test_sumo_tool_versions_use_distribution_metadata_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "sim.sumo_mqtt_bridge.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(stdout="Eclipse SUMO sumo 1.28.0\n"),
+    )
+    versions = {"traci": "1.28.0", "sumolib": "1.28.0"}
+    monkeypatch.setattr(
+        "sim.sumo_mqtt_bridge.package_version",
+        lambda distribution: versions[distribution],
+    )
+
+    assert validate_sumo_tool_versions(
+        Path("sumo"),
+        SimpleNamespace(),
+        SimpleNamespace(),
+    ) == "1.28.0"
+
+    versions["traci"] = "1.25.0"
+    with pytest.raises(RuntimeError, match="SUMO tool version mismatch"):
+        validate_sumo_tool_versions(
+            Path("sumo"),
+            SimpleNamespace(),
+            SimpleNamespace(),
+        )

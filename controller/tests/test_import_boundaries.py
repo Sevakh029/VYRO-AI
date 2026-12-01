@@ -6,6 +6,7 @@ FORBIDDEN_IMPORT_ROOTS = {
     "paho",
     "fastapi",
     "traci",
+    "libsumo",
     "sumolib",
     "sumo",
     "sim",

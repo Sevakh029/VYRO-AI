@@ -47,16 +47,19 @@ def summarize_tripinfo(tripinfo_file: Path) -> TripMetrics:
             values[metric] = value
 
         raw_arrival = trip.get("arrival")
-        if raw_arrival is not None:
-            arrival = float(raw_arrival)
-            if not math.isfinite(arrival) or arrival < 0:
-                raise ValueError(
-                    f"Trip {trip_id} in {tripinfo_file} has invalid arrival: "
-                    f"{raw_arrival}"
-                )
-            arrived += 1
-            for metric, value in values.items():
-                totals[metric] += value
+        if raw_arrival is None:
+            raise ValueError(
+                f"Trip {trip_id} in {tripinfo_file} is unfinished (missing arrival)"
+            )
+        arrival = float(raw_arrival)
+        if not math.isfinite(arrival) or arrival < 0:
+            raise ValueError(
+                f"Trip {trip_id} in {tripinfo_file} has invalid arrival: "
+                f"{raw_arrival}"
+            )
+        arrived += 1
+        for metric, value in values.items():
+            totals[metric] += value
 
     means = {
         metric: totals[metric] / arrived if arrived else None

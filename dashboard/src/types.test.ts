@@ -81,6 +81,24 @@ describe("WebSocket message validation", () => {
     ).toBe("vyro/v1/metrics/snapshot");
   });
 
+  it("accepts backend command lifecycle status events", () => {
+    expect(
+      parseTopicMessage({
+        topic: "vyro/v1/controller/ack",
+        schema_version: "0.2",
+        command_id: "command-1",
+        signal_id: "signal-1",
+        status: "publish_failed",
+        reason: "broker unavailable",
+        ts_utc: "2026-11-24T12:00:00Z",
+      }),
+    ).toMatchObject({
+      topic: "vyro/v1/controller/ack",
+      command_id: "command-1",
+      status: "publish_failed",
+    });
+  });
+
   it("rejects malformed known messages and unsupported topics", () => {
     expect(parseTopicMessage({ ...vehicleMessage, speed_mps: "fast" })).toBeNull();
     expect(parseTopicMessage({ ...vehicleMessage, topic: "vyro/v1/unknown" })).toBeNull();

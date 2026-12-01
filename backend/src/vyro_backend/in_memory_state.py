@@ -39,6 +39,13 @@ class InMemoryTrafficState:
         with self._lock:
             return dict(self._intersections)
 
+    def reset(self) -> None:
+        with self._lock:
+            self._vehicles.clear()
+            self._intersections.clear()
+            self._commands.clear()
+            self._scenario = ScenarioState()
+
     def snapshot(self) -> dict[str, object]:
         with self._lock:
             return {

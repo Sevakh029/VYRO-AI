@@ -54,7 +54,11 @@ jobs:
         run: |
           python -m pip install -e ".[dev,backend,sim]"
           npm ci --prefix dashboard
-      - name: Run real five-minute-path integration with broker kill
+          SUMO_VERSION="$(sumo --version | sed -n 's/^Eclipse SUMO sumo \([0-9.]*\).*/\1/p' | head -n 1)"
+          test -n "$SUMO_VERSION"
+          python -m pip install --no-deps "traci==$SUMO_VERSION" "sumolib==$SUMO_VERSION"
+          SUMO_HOME=/usr/share/sumo PYTHONPATH="/usr/share/sumo/tools${PYTHONPATH:+:$PYTHONPATH}" python -c 'import importlib.metadata as m, shutil, sys, traci, sumolib; from pathlib import Path; from sim.sumo_mqtt_bridge import validate_sumo_tool_versions; expected=sys.argv[1]; binary=validate_sumo_tool_versions(Path(shutil.which("sumo") or "sumo"), traci, sumolib); distributions=(m.version("traci"), m.version("sumolib")); print("SUMO/TraCI/sumolib versions:", binary, distributions); assert binary == expected and distributions == (expected, expected)' "$SUMO_VERSION"
+      - name: Run real 60-second all-signal integration with broker kill
         env:
           SUMO_HOME: /usr/share/sumo
         run: |
@@ -63,5 +67,43 @@ jobs:
           MQTT_PASSWORD="$(sed -n 's/^MQTT_PASSWORD=//p' .env)"
           mosquitto_passwd -b -c mosquitto/data/passwords vyro_ci "$MQTT_PASSWORD"
           chmod 600 mosquitto/data/passwords
+          printf 'broker_launcher_uid=%s\n' "$(id -u)"
+          stat -c 'password_file owner=%u:%g mode=%a path=%n' mosquitto/data/passwords
+          BROKER_CONFIG_PATH="/etc/mosquitto/conf.d/vyro-m1-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.conf"
+          BROKER_PASSWORD_PATH="/etc/mosquitto/vyro-m1-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.passwords"
+          sudo install -o "$(id -u)" -g "$(id -g)" -m 0644 /dev/null "$BROKER_CONFIG_PATH"
+          sudo install -o "$(id -u)" -g "$(id -g)" -m 0600 mosquitto/data/passwords "$BROKER_PASSWORD_PATH"
+          trap 'sudo rm -f "$BROKER_CONFIG_PATH" "$BROKER_PASSWORD_PATH"' EXIT
+          if [ -r /sys/kernel/security/apparmor/profiles ]; then
+            sudo grep '^mosquitto ' /sys/kernel/security/apparmor/profiles || true
+          else
+            printf 'AppArmor profile list unavailable\n'
+          fi
+          for directory in mosquitto mosquitto/data; do
+            stat -c 'broker_path owner=%u:%g mode=%a path=%n' "$directory"
+            test -x "$directory"
+          done
+          test "$(stat -c %u mosquitto/data/passwords)" = "$(id -u)"
+          test -r mosquitto/data/passwords
           python sim/run_demand_scenario.py --seed 100 --scenario normal --output-dir sim/output/d04_seed100 --additional-files sim/plans/yerevan_v0_webster.add.xml
-          python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1
+          python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1 --broker-config-path "$BROKER_CONFIG_PATH" --broker-password-file "$BROKER_PASSWORD_PATH"
+      - name: Collect AppArmor diagnostics on live-M1 failure
+        if: failure()
+        run: |
+          mkdir -p sim/output/m1-live-60s
+          sudo aa-status 2>&1 | grep -E 'profiles are in enforce|mosquitto' > sim/output/m1-live-60s/apparmor-diagnostics.log || true
+          if [ -r /sys/kernel/security/apparmor/profiles ]; then
+            sudo grep '^mosquitto ' /sys/kernel/security/apparmor/profiles >> sim/output/m1-live-60s/apparmor-diagnostics.log || true
+          fi
+          sudo journalctl -k -b --no-pager 2>&1 | grep -E 'apparmor="DENIED".*(mosquitto|/home/runner/work/)' >> sim/output/m1-live-60s/apparmor-diagnostics.log || true
+          if [ ! -s sim/output/m1-live-60s/apparmor-diagnostics.log ]; then
+            printf 'No AppArmor profile status or matching kernel denial was available.\n' > sim/output/m1-live-60s/apparmor-diagnostics.log
+          fi
+      - name: Upload sanitized live integration evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-m1-diagnostics-${{ github.run_id }}
+          path: sim/output/m1-live-60s/
+          if-no-files-found: warn
+          retention-days: 7

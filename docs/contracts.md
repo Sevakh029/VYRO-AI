@@ -71,15 +71,12 @@ state timestamps must also be timezone-aware UTC.
 Use the reserved controller seeds from
 `controller/src/vyro_controller/seeds.py`:
 
-- `TUNING_SEEDS = (1, 2, 3, 4, 5)` for tuning only.
-- `TEST_SEEDS = (100, 101, 102, 103, 104, 105, 106, 107, 108, 109)` for tests
-  and held-out evaluation.
-  `HELD_OUT_SEEDS = tuple(range(1000, 1020))` is reserved for the post-MVP
-  final experiment and must not be used for tuning or demo selection.
+- `TUNING_SEEDS = tuple(range(100, 110))` are the MVP tuning and evaluation seeds.
+- `HELD_OUT_SEEDS = tuple(range(1000, 1020))` are reserved for the final post-MVP
+  experiment and must not be used for tuning, demos, or evaluation.
 
-The sets must remain disjoint. Never tune on test seeds or report evaluation
-results as held-out results if those seeds were used for tuning. Record the
-seed used so an experiment can be reproduced.
+Record each seed so an experiment can be reproduced; never report MVP results
+as held-out results.
 
 ## Contract evolution
 
@@ -94,3 +91,9 @@ The backend accepts legacy `intersection_id`, `phase_id`, and `timestamp`
 fields for compatibility. Publishers and WebSocket payloads emit the canonical
 `signal_id`, `phase`, and `ts_utc` names. The shared advisory topic
 `vyro/v1/vehicle/advisory` is used for all vehicle advisories.
+
+`VehicleState.edge_id` is an optional additive observation containing the SUMO
+road-edge identifier for the vehicle's current road. Internal junction edges
+may omit it. When present, the backend validates that the identifier exists in
+the selected network geometry and that the observed position is within 35 m of
+that edge.

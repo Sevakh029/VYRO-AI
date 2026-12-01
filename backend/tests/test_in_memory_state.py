@@ -12,7 +12,7 @@ def test_in_memory_state_keeps_latest_entities_and_scenario() -> None:
         VehicleState(
             vehicle_id="vehicle-1",
             latitude=40.18,
-            longitude=44.51,
+            longitude=44.49,
             speed_mps=10,
             timestamp=timestamp,
         )

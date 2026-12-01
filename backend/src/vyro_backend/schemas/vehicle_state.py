@@ -14,3 +14,4 @@ class VehicleState(VYROSchema):
     timestamp: UTCDateTime
     schema_version: str = Field(default="0.2", min_length=1, max_length=32)
     vehicle_type: Literal["car", "minibus", "truck", "emergency", "unknown"] = "unknown"
+    edge_id: str | None = Field(default=None, min_length=1, max_length=128)
