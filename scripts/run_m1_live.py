@@ -110,7 +110,7 @@ def _broker_log_tail(path: Path, env: dict[str, str], lines: int = 20) -> str:
 
 
 def _wait_for_broker(
-    process: subprocess.Popen[bytes],
+    process: subprocess.Popen[bytes] | None,
     *,
     port: int,
     username: str,
@@ -123,7 +123,7 @@ def _wait_for_broker(
 
     last_error = "no authenticated connection attempt completed"
     while time.monotonic() < deadline:
-        exit_code = process.poll()
+        exit_code = process.poll() if process is not None else None
         if exit_code is not None:
             raise RuntimeError(
                 f"local Mosquitto exited with code {exit_code}; "
@@ -172,7 +172,7 @@ def _wait_for_broker(
                 client.disconnect()
             client.loop_stop()
         time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
-    exit_code = process.poll()
+    exit_code = process.poll() if process is not None else None
     if exit_code is not None:
         raise RuntimeError(
             f"local Mosquitto exited with code {exit_code}; "
@@ -257,6 +257,179 @@ def _sanitize_logs(output: Path, env: dict[str, str]) -> None:
             )
 
 
+def _capture_compose_evidence(
+    output: Path,
+    env: dict[str, str],
+    *,
+    since: str | None = None,
+) -> None:
+    for service in ("mosquitto", "backend", "dashboard"):
+        command = [
+            "docker",
+            "compose",
+            "logs",
+            "--no-color",
+            "--no-log-prefix",
+            "--timestamps",
+        ]
+        if since is not None:
+            command.extend(["--since", since])
+        command.append(service)
+        result = subprocess.run(
+            command,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        content = _sanitize_text(result.stdout + result.stderr, env)
+        (output / f"{service}.log").write_text(content, encoding="utf-8")
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to capture sanitized Compose logs for {service}: "
+                f"{content[-1000:]}"
+            )
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "ps",
+            "--all",
+            "--format",
+            "json",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    content = _sanitize_text(result.stdout + result.stderr, env)
+    if result.returncode != 0:
+        raise RuntimeError(f"Unable to capture Compose service status: {content}")
+    (output / "compose_services.jsonl").write_text(content, encoding="utf-8")
+
+
+def _wait_for_compose_services(deadline: float) -> None:
+    expected = {"vyro-mosquitto", "vyro-backend", "vyro-dashboard"}
+    while time.monotonic() < deadline:
+        result = subprocess.run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                (
+                    "{{.Name}} {{.State.Status}} "
+                    "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"
+                ),
+                *sorted(expected),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        states = {}
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                fields = line.strip().split()
+                if len(fields) == 3:
+                    states[fields[0].lstrip("/")] = fields[1:]
+        if set(states) == expected and all(
+            states[name][0] == "running"
+            and (
+                states[name][1] == "healthy"
+                if name in {"vyro-mosquitto", "vyro-backend"}
+                else True
+            )
+            for name in expected
+        ):
+            return
+        time.sleep(1)
+    raise TimeoutError("Compose services did not become healthy and running")
+
+
+def _verify_docker_signal_configuration(expected_signals: set[str]) -> None:
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "exec",
+            "-T",
+            "backend",
+            "python",
+            "-c",
+            (
+                "import json, os; print(json.dumps(sorted(filter(None, "
+                "os.environ.get('VYRO_CONTROLLED_SIGNAL_IDS', '').split(',')))))"
+            ),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Unable to inspect backend controlled signals: "
+            f"{result.stderr.strip()}"
+        )
+    try:
+        configured = set(json.loads(result.stdout))
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Backend returned invalid controlled signal config") from exc
+    if configured != expected_signals:
+        raise RuntimeError(
+            "Compose backend controlled-signal configuration differs from "
+            f"the SUMO network: expected={sorted(expected_signals)}, "
+            f"actual={sorted(configured)}"
+        )
+
+
+def _assert_mqtt_rejects_invalid_password(
+    *,
+    port: int,
+    username: str,
+    password: str,
+) -> None:
+    from paho.mqtt.client import CallbackAPIVersion, Client
+
+    completed = Event()
+    accepted: list[bool] = []
+    client = Client(
+        CallbackAPIVersion.VERSION2,
+        client_id=f"vyro-auth-negative-{os.getpid()}",
+    )
+    client.username_pw_set(username, f"{password}-invalid")
+
+    def on_connect(
+        client: object,
+        userdata: object,
+        flags: object,
+        reason_code: object,
+        properties: object,
+    ) -> None:
+        del client, userdata, flags, properties
+        accepted.append(not getattr(reason_code, "is_failure", False))
+        completed.set()
+
+    client.on_connect = on_connect
+    try:
+        client.connect("127.0.0.1", port, keepalive=5)
+        client.loop_start()
+        if not completed.wait(5):
+            raise TimeoutError("Mosquitto did not respond to invalid-password probe")
+        if accepted != [False]:
+            raise RuntimeError("Mosquitto accepted an invalid MQTT password")
+    finally:
+        if client.is_connected():
+            client.disconnect()
+        client.loop_stop()
+
+
 def _process_resources(pid: int) -> dict[str, int]:
     status_file = Path("/proc") / str(pid) / "status"
     if not status_file.is_file():
@@ -321,17 +494,94 @@ def _start_policy() -> None:
         raise RuntimeError(f"VYRO scenario did not start: {result}")
 
 
-def _acknowledged_signals(database: Path) -> set[str]:
-    if not database.is_file():
+def _stop_policy() -> None:
+    request = urllib.request.Request(
+        "http://127.0.0.1:5173/api/scenario",
+        data=json.dumps({
+            "name": "normal_seed100",
+            "action": "stop",
+            "policy": "vyro",
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        result = json.loads(response.read())
+    if result.get("status") != "stopped":
+        raise RuntimeError(f"VYRO scenario did not stop: {result}")
+
+
+def _acknowledged_signals(
+    database: Path,
+    *,
+    received_after: str | None = None,
+    docker_services: bool = False,
+) -> set[str]:
+    if not database.is_file() and not docker_services:
         return set()
-    with sqlite3.connect(database, timeout=1) as connection:
-        rows = connection.execute(
-            """
-            SELECT DISTINCT signal_id FROM received_acknowledgments
-            WHERE applied = 1
-            """
-        ).fetchall()
+    query = """
+        SELECT DISTINCT signal_id FROM received_acknowledgments
+        WHERE applied = 1
+        """
+    parameters: tuple[str, ...] = ()
+    if received_after is not None:
+        query += " AND received_at >= ?"
+        parameters = (received_after,)
+    rows = _database_query(
+        database,
+        query,
+        parameters,
+        docker_services=docker_services,
+    )
     return {str(row[0]) for row in rows}
+
+
+def _database_query(
+    database: Path,
+    query: str,
+    parameters: tuple[str, ...] = (),
+    *,
+    docker_services: bool = False,
+) -> list[tuple[object, ...]]:
+    if not docker_services:
+        with sqlite3.connect(database, timeout=1) as connection:
+            return connection.execute(query, parameters).fetchall()
+
+    script = (
+        "import json, sqlite3, sys;"
+        "connection=sqlite3.connect(sys.argv[1], timeout=2);"
+        "rows=connection.execute(sys.argv[2], json.loads(sys.argv[3])).fetchall();"
+        "print(json.dumps(rows))"
+    )
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "exec",
+            "-T",
+            "backend",
+            "python",
+            "-c",
+            script,
+            "/app/data/vyro_messages.db",
+            query,
+            json.dumps(parameters),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Unable to query Compose backend SQLite database: "
+            f"{result.stderr.strip()}"
+        )
+    rows = json.loads(result.stdout)
+    if not isinstance(rows, list) or not all(isinstance(row, list) for row in rows):
+        raise RuntimeError("Compose backend returned an invalid SQLite query result")
+    return [tuple(row) for row in rows]
 
 
 def _last_simulation_time(bridge_log: Path) -> float | None:
@@ -359,64 +609,108 @@ def _reconcile_commands(
     status_before: str | None = None,
     status_after: str | None = None,
     acknowledgement_before: str | None = None,
+    docker_services: bool = False,
 ) -> dict[str, object]:
-    if not database.is_file():
+    if not database.is_file() and not docker_services:
         raise FileNotFoundError(f"SQLite integration database not created: {database}")
-    with sqlite3.connect(database, timeout=1) as connection:
-        published_query = (
-            "SELECT command_id, signal_id, published_at FROM published_commands"
-        )
-        published_filters: list[str] = []
-        published_parameters: list[str] = []
-        if published_after is not None:
-            published_filters.append("published_at >= ?")
-            published_parameters.append(published_after)
-        if published_before is not None:
-            published_filters.append("published_at < ?")
-            published_parameters.append(published_before)
-        if published_filters:
-            published_query += " WHERE " + " AND ".join(published_filters)
-        published = connection.execute(
-            published_query,
-            published_parameters,
-        ).fetchall()
-        acknowledgements = connection.execute(
-            "SELECT command_id, applied, received_at FROM received_acknowledgments"
-        ).fetchall()
-        status_query = (
-            "SELECT command_id, status, timestamp FROM acknowledgement_statuses"
-        )
-        status_filters: list[str] = []
-        status_parameters: list[str] = []
-        if status_after is not None:
-            status_filters.append("timestamp >= ?")
-            status_parameters.append(status_after)
-        if status_before is not None:
-            status_filters.append("timestamp < ?")
-            status_parameters.append(status_before)
-        if status_filters:
-            status_query += " WHERE " + " AND ".join(status_filters)
-        statuses = connection.execute(
-            status_query + " ORDER BY timestamp",
-            status_parameters,
-        ).fetchall()
-        status_without_command_id = sum(
-            command_id is None for command_id, _, _ in statuses
-        )
+    published_query = (
+        "SELECT command_id, signal_id, published_at FROM published_commands"
+    )
+    published_filters: list[str] = []
+    published_parameters: list[str] = []
+    if published_after is not None:
+        published_filters.append("published_at >= ?")
+        published_parameters.append(published_after)
+    if published_before is not None:
+        published_filters.append("published_at < ?")
+        published_parameters.append(published_before)
+    if published_filters:
+        published_query += " WHERE " + " AND ".join(published_filters)
+    published = _database_query(
+        database,
+        published_query,
+        tuple(published_parameters),
+        docker_services=docker_services,
+    )
+    acknowledgements = _database_query(
+        database,
+        "SELECT command_id, applied, received_at, reason "
+        "FROM received_acknowledgments",
+        docker_services=docker_services,
+    )
+    status_query = (
+        "SELECT command_id, status, timestamp FROM acknowledgement_statuses"
+    )
+    status_filters: list[str] = []
+    status_parameters: list[str] = []
+    if status_after is not None:
+        status_filters.append("timestamp >= ?")
+        status_parameters.append(status_after)
+    if status_before is not None:
+        status_filters.append("timestamp < ?")
+        status_parameters.append(status_before)
+    if status_filters:
+        status_query += " WHERE " + " AND ".join(status_filters)
+    statuses = _database_query(
+        database,
+        status_query + " ORDER BY timestamp",
+        tuple(status_parameters),
+        docker_services=docker_services,
+    )
+    status_without_command_id = sum(
+        command_id is None for command_id, _, _ in statuses
+    )
     published_ids = {str(command_id) for command_id, _, _ in published}
     ack_by_id = {
         str(command_id): bool(applied)
-        for command_id, applied, received_at in acknowledgements
+        for command_id, applied, received_at, _reason in acknowledgements
         if str(command_id) in published_ids
         and (
             acknowledgement_before is None
             or str(received_at) < acknowledgement_before
         )
     }
+    acknowledgement_by_id = {
+        str(command_id): {
+            "applied": bool(applied),
+            "received_at": str(received_at),
+            "reason": str(reason),
+        }
+        for command_id, applied, received_at, reason in acknowledgements
+        if str(command_id) in published_ids
+        and (
+            acknowledgement_before is None
+            or str(received_at) < acknowledgement_before
+        )
+    }
+    rejection_reasons: dict[str, int] = {}
+    for command_id, applied, received_at, reason in acknowledgements:
+        if (
+            str(command_id) in published_ids
+            and not bool(applied)
+            and (
+                acknowledgement_before is None
+                or str(received_at) < acknowledgement_before
+            )
+        ):
+            rejection_reason = str(reason)
+            rejection_reasons[rejection_reason] = (
+                rejection_reasons.get(rejection_reason, 0) + 1
+            )
     latest_status: dict[str, str] = {}
     for command_id, status, _timestamp in statuses:
-        if command_id is not None and str(command_id) in published_ids:
+        if command_id is not None:
             latest_status[str(command_id)] = str(status)
+    published_terminal_status = {
+        command_id: status
+        for command_id, status in latest_status.items()
+        if command_id in published_ids
+    }
+    status_ids_without_published_command = {
+        command_id: status
+        for command_id, status in latest_status.items()
+        if command_id not in published_ids
+    }
     terminal_statuses = {
         "applied",
         "rejected",
@@ -434,7 +728,7 @@ def _reconcile_commands(
         }
         for command_id, signal_id, published_at in published
         if str(command_id) not in ack_by_id
-        and latest_status.get(str(command_id)) not in terminal_statuses
+        and published_terminal_status.get(str(command_id)) not in terminal_statuses
     ]
     status_missing = [
         {
@@ -443,7 +737,7 @@ def _reconcile_commands(
             "published_at": str(published_at),
         }
         for command_id, signal_id, published_at in published
-        if latest_status.get(str(command_id)) not in terminal_statuses
+        if published_terminal_status.get(str(command_id)) not in terminal_statuses
     ]
     counts = {
         "applied": sum(value is True for value in ack_by_id.values()),
@@ -462,6 +756,12 @@ def _reconcile_commands(
         "missing": missing,
         "status_missing": status_missing,
         "status_without_command_id": int(status_without_command_id),
+        "safety_rejection_reasons": rejection_reasons,
+        "acknowledgement_by_id": acknowledgement_by_id,
+        "status_ids_without_published_command": status_ids_without_published_command,
+        "unacknowledged_published_command_ids": sorted(
+            published_ids - set(ack_by_id)
+        ),
         "terminal_status_by_id": latest_status,
         "status_events": [
             {
@@ -485,6 +785,11 @@ def _reconciliation_summary(reconciliation: dict[str, object]) -> dict[str, obje
             "status_missing",
             "status_without_command_id",
             "terminal_statuses",
+            "safety_rejection_reasons",
+            "acknowledgement_by_id",
+            "status_ids_without_published_command",
+            "unacknowledged_published_command_ids",
+            "terminal_status_by_id",
         )
     }
 
@@ -494,6 +799,37 @@ def _healthy_interval_failures(statuses: dict[str, int]) -> dict[str, int]:
         status: statuses[status]
         for status in ("publish_failed", "timed_out")
         if statuses[status]
+    }
+
+
+def _sqlite_persistence_metrics(log_path: Path) -> dict[str, int | float]:
+    if not log_path.is_file():
+        return {
+            "samples": 0,
+            "max_queue_depth": 0,
+            "max_queued_at_submit": 0,
+            "max_queue_wait_ms": 0.0,
+            "average_queue_wait_ms": 0.0,
+            "max_write_ms": 0.0,
+        }
+    pattern = re.compile(
+        r"sqlite_persistence .*?queue_depth=(\d+) "
+        r"queued_at_submit=(\d+) queue_wait_ms=([0-9.]+) write_ms=([0-9.]+)"
+    )
+    samples = [
+        (int(match.group(1)), int(match.group(2)), float(match.group(3)),
+         float(match.group(4)))
+        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if (match := pattern.search(line)) is not None
+    ]
+    waits = [sample[2] for sample in samples]
+    return {
+        "samples": len(samples),
+        "max_queue_depth": max((sample[0] for sample in samples), default=0),
+        "max_queued_at_submit": max((sample[1] for sample in samples), default=0),
+        "max_queue_wait_ms": max(waits, default=0.0),
+        "average_queue_wait_ms": sum(waits) / len(waits) if waits else 0.0,
+        "max_write_ms": max((sample[3] for sample in samples), default=0.0),
     }
 
 
@@ -508,6 +844,42 @@ def _terminate(process: subprocess.Popen[bytes] | None) -> None:
         process.wait(timeout=5)
 
 
+def _kill_compose_broker() -> int:
+    result = subprocess.run(
+        ["docker", "compose", "kill", "--signal", "SIGKILL", "mosquitto"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Unable to kill Compose Mosquitto for fallback test: "
+            f"{result.stderr.strip()}"
+        )
+    exit_code = subprocess.run(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            "{{.State.ExitCode}}",
+            "vyro-mosquitto",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if exit_code.returncode != 0:
+        raise RuntimeError(
+        "Unable to inspect killed Compose Mosquitto: "
+            f"{exit_code.stderr.strip()}"
+        )
+    return int(exit_code.stdout.strip())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live-seconds", type=int, default=300)
@@ -520,6 +892,11 @@ def main() -> None:
     parser.add_argument("--realtime-delay", type=float, default=1.0)
     parser.add_argument("--broker-port", type=int, default=1884)
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument(
+        "--docker-services",
+        action="store_true",
+        help="use running Compose Mosquitto/backend/dashboard services",
+    )
     args = parser.parse_args()
     if args.live_seconds < 60 or not 10 <= args.broker_kill_after < args.live_seconds:
         raise ValueError("require live-seconds >= 60 and 10 <= broker-kill-after < live-seconds")
@@ -563,42 +940,58 @@ def main() -> None:
         env.get("PYTHONPATH", ""),
     ])
 
-    broker = shutil.which("mosquitto") or str(
-        Path(os.getenv("ProgramFiles", "C:\\Program Files"))
-        / "Mosquitto"
-        / "mosquitto.exe"
-    )
-    if not Path(broker).is_file():
-        raise FileNotFoundError("Mosquitto executable not found on PATH")
-    node_dir = Path(os.getenv("ProgramFiles", "C:\\Program Files")) / "nodejs"
-    node = shutil.which("node") or str(node_dir / "node.exe")
-    vite_cli = ROOT / "dashboard" / "node_modules" / "vite" / "bin" / "vite.js"
-    if not Path(node).is_file() or not vite_cli.is_file():
-        raise FileNotFoundError("Node.js and installed dashboard dependencies are required")
     password_file = ROOT / "mosquitto" / "data" / "passwords"
-    if not password_file.is_file():
-        raise FileNotFoundError(
-            "Create the local broker password file at mosquitto/data/passwords"
+    if args.docker_services:
+        broker = ""
+        node = ""
+        vite_cli = ROOT / "dashboard" / "node_modules" / "vite" / "bin" / "vite.js"
+        password_access: dict[str, object] = {
+            "broker_managed_by": "Docker Compose Mosquitto service",
+        }
+    else:
+        broker = shutil.which("mosquitto") or str(
+            Path(os.getenv("ProgramFiles", "C:\\Program Files"))
+            / "Mosquitto"
+            / "mosquitto.exe"
         )
-    password_access = _password_access_diagnostics(password_file)
-    if not password_access["password_file_readable_by_launcher"]:
-        raise PermissionError(
-            "The broker launcher cannot read mosquitto/data/passwords; "
-            "inspect diagnostics.json for owner and mode details"
-        )
-    if os.name != "nt" and not os.access(password_file.parent, os.X_OK):
-        raise PermissionError(
-            "The broker launcher cannot traverse mosquitto/data"
-        )
+        if not Path(broker).is_file():
+            raise FileNotFoundError("Mosquitto executable not found on PATH")
+        node_dir = Path(os.getenv("ProgramFiles", "C:\\Program Files")) / "nodejs"
+        node = shutil.which("node") or str(node_dir / "node.exe")
+        vite_cli = ROOT / "dashboard" / "node_modules" / "vite" / "bin" / "vite.js"
+        if not Path(node).is_file() or not vite_cli.is_file():
+            raise FileNotFoundError(
+                "Node.js and installed dashboard dependencies are required"
+            )
+        if not password_file.is_file():
+            raise FileNotFoundError(
+                "Create the local broker password file at mosquitto/data/passwords"
+            )
+        password_access = _password_access_diagnostics(password_file)
+        if not password_access["password_file_readable_by_launcher"]:
+            raise PermissionError(
+                "The broker launcher cannot read mosquitto/data/passwords; "
+                "inspect diagnostics.json for owner and mode details"
+            )
+        if os.name != "nt" and not os.access(password_file.parent, os.X_OK):
+            raise PermissionError(
+                "The broker launcher cannot traverse mosquitto/data"
+            )
+    broker_launch_uid = password_access.get("process_uid")
     (output / "diagnostics.json").write_text(
         json.dumps(
             {
                 "password_access": password_access,
-                "broker_launch_uid": password_access["process_uid"],
+                "broker_launch_uid": broker_launch_uid,
                 "broker_launched_as_non_root": (
-                    password_access["process_uid"] not in (None, 0)
+                    None
+                    if args.docker_services
+                    else broker_launch_uid not in (None, 0)
                 ),
-                "privilege_drop_expected": password_access["process_uid"] == 0,
+                "privilege_drop_expected": (
+                    None if args.docker_services else broker_launch_uid == 0
+                ),
+                "broker_managed_by_compose": args.docker_services,
             },
             indent=2,
             sort_keys=True,
@@ -607,14 +1000,15 @@ def main() -> None:
         encoding="utf-8",
     )
     broker_config = output / "mosquitto.conf"
-    broker_config.write_text(
-        f"listener {args.broker_port} 127.0.0.1\n"
-        "allow_anonymous false\n"
-        f"password_file {password_file.as_posix()}\n"
-        "persistence false\n"
-        "log_dest stdout\n",
-        encoding="utf-8",
-    )
+    if not args.docker_services:
+        broker_config.write_text(
+            f"listener {args.broker_port} 127.0.0.1\n"
+            "allow_anonymous false\n"
+            f"password_file {password_file.as_posix()}\n"
+            "persistence false\n"
+            "log_dest stdout\n",
+            encoding="utf-8",
+        )
     database = Path(env["VYRO_SQLITE_DB_PATH"])
     healthy_started_text = ""
     process_health = (output / "process_health.jsonl").open("w", encoding="utf-8")
@@ -632,16 +1026,42 @@ def main() -> None:
     }
     broker_identity: dict[str, object] | None = None
     broker_exit_code: int | None = None
+    broker_stop_requested_at: datetime | None = None
+    broker_stop_requested_text: str | None = None
+    simulation_time_at_stop_request: float | None = None
     live_started_at: float | None = None
+    compose_log_since: str | None = None
+    summary: dict[str, object] | None = None
+    policy_started = False
     try:
-        _assert_port_available(args.broker_port)
-        processes["broker"] = subprocess.Popen(
-            [broker, "-c", str(broker_config)],
-            cwd=ROOT,
-            env=env,
-            stdout=logs["broker"],
-            stderr=subprocess.STDOUT,
-        )
+        if args.docker_services:
+            _wait_for_compose_services(time.monotonic() + 60)
+            status = subprocess.run(
+                ["docker", "compose", "ps", "--all", "--format", "json"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if status.returncode != 0:
+                raise RuntimeError(
+                    "Unable to capture Compose startup status: "
+                    f"{status.stderr.strip()}"
+                )
+            (output / "compose_services_start.jsonl").write_text(
+                _sanitize_text(status.stdout, env),
+                encoding="utf-8",
+            )
+        else:
+            _assert_port_available(args.broker_port)
+            processes["broker"] = subprocess.Popen(
+                [broker, "-c", str(broker_config)],
+                cwd=ROOT,
+                env=env,
+                stdout=logs["broker"],
+                stderr=subprocess.STDOUT,
+            )
         _wait_for_broker(
             processes["broker"],
             port=args.broker_port,
@@ -651,32 +1071,40 @@ def main() -> None:
             env=env,
             deadline=time.monotonic() + 15,
         )
-        broker_identity = _process_identity(processes["broker"])
-
-        processes["backend"] = subprocess.Popen(
-            [sys.executable, "-u", "-m", "uvicorn", "vyro_backend.app:app",
-             "--host", "127.0.0.1", "--port", "8000", "--log-config",
-             str(_write_backend_log_config(output))],
-            cwd=ROOT,
-            env=env,
-            stdout=logs["backend"],
-            stderr=subprocess.STDOUT,
+        _assert_mqtt_rejects_invalid_password(
+            port=args.broker_port,
+            username=env["MQTT_USERNAME"],
+            password=env["MQTT_PASSWORD"],
         )
+        if args.docker_services:
+            _verify_docker_signal_configuration(expected_signals)
+        else:
+            broker_identity = _process_identity(processes["broker"])
+            processes["backend"] = subprocess.Popen(
+                [sys.executable, "-u", "-m", "uvicorn", "vyro_backend.app:app",
+                 "--host", "127.0.0.1", "--port", "8000", "--log-config",
+                 str(_write_backend_log_config(output))],
+                cwd=ROOT,
+                env=env,
+                stdout=logs["backend"],
+                stderr=subprocess.STDOUT,
+            )
         _wait_for_backend(time.monotonic() + 40)
-        processes["dashboard"] = subprocess.Popen(
-            [
-                node,
-                str(vite_cli),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "5173",
-            ],
-            cwd=ROOT / "dashboard",
-            env=env,
-            stdout=logs["dashboard"],
-            stderr=subprocess.STDOUT,
-        )
+        if not args.docker_services:
+            processes["dashboard"] = subprocess.Popen(
+                [
+                    node,
+                    str(vite_cli),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    "5173",
+                ],
+                cwd=ROOT / "dashboard",
+                env=env,
+                stdout=logs["dashboard"],
+                stderr=subprocess.STDOUT,
+            )
         _wait_for_dashboard(time.monotonic() + 40)
 
         routes = ROOT / "sim" / "output" / "d04_seed100" / "normal_seed100.rou.xml"
@@ -705,6 +1133,7 @@ def main() -> None:
         ]
         healthy_started_at = datetime.now(UTC)
         healthy_started_text = healthy_started_at.isoformat()
+        compose_log_since = healthy_started_at.strftime("%Y-%m-%dT%H:%M:%SZ")
         processes["bridge"] = subprocess.Popen(
             bridge_command,
             cwd=ROOT,
@@ -714,18 +1143,30 @@ def main() -> None:
         )
         live_started_at = time.monotonic()
         _start_policy()
+        policy_started = True
 
         ack_deadline = time.monotonic() + min(90, args.broker_kill_after - 1)
         while time.monotonic() < ack_deadline:
             _record_process_health(process_health, processes)
-            acknowledged = _acknowledged_signals(database)
+            acknowledged = _acknowledged_signals(
+                database,
+                received_after=healthy_started_text,
+                docker_services=args.docker_services,
+            )
             if expected_signals <= acknowledged:
                 break
             if processes["bridge"].poll() is not None:
                 raise RuntimeError("SUMO bridge exited before all signal acknowledgements")
             time.sleep(1)
         else:
-            missing = sorted(expected_signals - _acknowledged_signals(database))
+            missing = sorted(
+                expected_signals
+                - _acknowledged_signals(
+                    database,
+                    received_after=healthy_started_text,
+                    docker_services=args.docker_services,
+                )
+            )
             raise RuntimeError(f"no applied acknowledgement for signals: {missing}")
 
         bridge_log = output / "bridge.log"
@@ -742,63 +1183,20 @@ def main() -> None:
                 _record_process_health(process_health, processes)
                 if processes["bridge"].poll() is not None:
                     raise RuntimeError("SUMO bridge exited before broker-kill fallback")
-                reconciliation = _reconcile_commands(
-                    database,
-                    published_after=healthy_started_text,
-                    status_after=healthy_started_text,
-                )
-                statuses = reconciliation["terminal_statuses"]
-                failures = _healthy_interval_failures(statuses)
-                if failures:
-                    raise RuntimeError(
-                        "command publication or acknowledgement timed out during "
-                        f"healthy operation: {failures}"
-                    )
-                checked_at = datetime.now(UTC)
-                expired_before = checked_at - timedelta(
-                    seconds=STATUS_PERSISTENCE_GRACE_S
-                )
-                overdue = [
-                    item
-                    for item in (
-                        reconciliation["missing"] + reconciliation["status_missing"]
-                    )
-                    if datetime.fromisoformat(item["published_at"]) < expired_before
-                ]
-                if overdue:
-                    overdue_ids = {item["command_id"] for item in overdue}
-                    failure_evidence = {
-                        "checked_at_utc": checked_at.isoformat(),
-                        "overdue_cutoff_utc": expired_before.isoformat(),
-                        "overdue": overdue,
-                        "missing": reconciliation["missing"],
-                        "status_missing": reconciliation["status_missing"],
-                        "terminal_statuses": statuses,
-                        "terminal_status_by_id": {
-                            command_id: status
-                            for command_id, status in reconciliation[
-                                "terminal_status_by_id"
-                            ].items()
-                            if command_id in overdue_ids
-                        },
-                    }
-                    (output / "lifecycle_failure.json").write_text(
-                        json.dumps(failure_evidence, indent=2, sort_keys=True) + "\n",
-                        encoding="utf-8",
-                    )
-                    raise RuntimeError(
-                        "command lifecycle did not reconcile during healthy operation: "
-                        f"{overdue}"
-                    )
                 next_health_check = now + 1
-            time.sleep(0.1)
+            time.sleep(0.02)
+        simulation_time_at_stop_request = _last_simulation_time(bridge_log)
+        broker_stop_requested_at = datetime.now(UTC)
+        broker_stop_requested_text = broker_stop_requested_at.isoformat()
         broker_process = processes["broker"]
-        _terminate(broker_process)
-        if broker_process is not None:
-            broker_exit_code = broker_process.returncode
+        if args.docker_services:
+            broker_exit_code = _kill_compose_broker()
+        else:
+            _terminate(broker_process)
+            if broker_process is not None:
+                broker_exit_code = broker_process.returncode
         processes["broker"] = None
         broker_killed_at = datetime.now(UTC)
-        broker_killed_text = broker_killed_at.isoformat()
         simulation_time_at_broker_kill = _last_simulation_time(bridge_log)
 
         bridge_deadline = live_started_at + args.live_seconds + 120
@@ -809,6 +1207,8 @@ def main() -> None:
             raise TimeoutError("SUMO bridge did not finish its configured live duration")
         if processes["bridge"].returncode != 0:
             raise RuntimeError("SUMO bridge returned a failure; inspect bridge.log")
+        _stop_policy()
+        policy_started = False
         simulation_time_reached = _last_simulation_time(output / "bridge.log")
         if (
             simulation_time_reached is None
@@ -826,6 +1226,7 @@ def main() -> None:
                 database,
                 published_after=healthy_started_text,
                 status_after=healthy_started_text,
+                docker_services=args.docker_services,
             )
             if not reconciliation["missing"] and not reconciliation["status_missing"]:
                 break
@@ -843,10 +1244,11 @@ def main() -> None:
         boundary_reconciliation = _reconcile_commands(
             database,
             published_after=healthy_started_text,
-            published_before=broker_killed_text,
+            published_before=broker_stop_requested_text,
             status_after=healthy_started_text,
-            status_before=broker_killed_text,
-            acknowledgement_before=broker_killed_text,
+            status_before=broker_stop_requested_text,
+            acknowledgement_before=broker_stop_requested_text,
+            docker_services=args.docker_services,
         )
         healthy_failures = _healthy_interval_failures(
             boundary_reconciliation["terminal_statuses"]
@@ -868,7 +1270,8 @@ def main() -> None:
             item
             for item in boundary_inflight
             if datetime.fromisoformat(item["published_at"])
-            < broker_killed_at - timedelta(seconds=STATUS_PERSISTENCE_GRACE_S)
+            < broker_stop_requested_at
+            - timedelta(seconds=STATUS_PERSISTENCE_GRACE_S)
         ]
         if overdue_boundary:
             raise RuntimeError(
@@ -925,8 +1328,13 @@ def main() -> None:
                 f"{early_fallback}"
             )
 
-        print(json.dumps({
+        summary = {
             "live_seconds": args.live_seconds,
+            "docker_services": args.docker_services,
+            "wall_clock_elapsed_seconds": round(
+                time.monotonic() - live_started_at,
+                3,
+            ),
             "broker_killed_after_seconds": args.broker_kill_after,
             "broker_kill_target_simulation_seconds": args.broker_kill_after,
             "simulation_time_at_broker_kill": simulation_time_at_broker_kill,
@@ -935,8 +1343,11 @@ def main() -> None:
             "healthy_command_reconciliation": _reconciliation_summary(
                 boundary_reconciliation
             ),
+            "all_command_reconciliation": _reconciliation_summary(reconciliation),
             "healthy_interval_started_at": healthy_started_text,
-            "healthy_interval_ended_at": broker_killed_at.isoformat(),
+            "healthy_interval_ended_at": broker_stop_requested_text,
+            "broker_stop_requested_at": broker_stop_requested_text,
+            "simulation_time_at_stop_request": simulation_time_at_stop_request,
             "shutdown_boundary_inflight_commands": boundary_inflight,
             "shutdown_boundary_terminal_statuses": boundary_statuses,
             "post_shutdown_status_counts": post_shutdown_status_counts,
@@ -948,11 +1359,22 @@ def main() -> None:
                 for signal_id, timestamp in fallback_events.items()
             },
             "database": str(database),
+            "database_in_backend_container": (
+                "/app/data/vyro_messages.db" if args.docker_services else None
+            ),
             "logs": {name: str(output / f"{name}.log") for name in logs},
             "bridge_exit_code": processes["bridge"].returncode,
             "simulation_time_reached": simulation_time_reached,
-        }, indent=2))
+        }
     finally:
+        if policy_started:
+            try:
+                _stop_policy()
+            except (OSError, RuntimeError, TimeoutError, urllib.error.URLError) as exc:
+                print(
+                    f"ERROR: unable to stop the VYRO scenario during cleanup: {exc}",
+                    file=sys.stderr,
+                )
         if broker_identity is None and processes["broker"] is not None:
             broker_identity = _process_identity(processes["broker"])
         for name in ("bridge", "dashboard", "backend", "broker"):
@@ -962,37 +1384,97 @@ def main() -> None:
         for stream in logs.values():
             stream.close()
         _sanitize_logs(output, env)
+        compose_evidence_error: str | None = None
+        if args.docker_services:
+            try:
+                _capture_compose_evidence(
+                    output,
+                    env,
+                    since=compose_log_since,
+                )
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                compose_evidence_error = f"{type(exc).__name__}: {exc}"
+                print(
+                    f"ERROR: unable to capture complete Compose evidence: {exc}",
+                    file=sys.stderr,
+                )
+        diagnostics = {
+            "password_access": password_access,
+            "broker_launch_uid": broker_launch_uid,
+            "broker_process_identity": broker_identity,
+            "broker_launched_as_non_root": (
+                None
+                if args.docker_services
+                else (
+                    broker_identity.get("effective_uid")
+                    if broker_identity is not None
+                    else broker_launch_uid
+                ) not in (None, 0)
+            ),
+            "privilege_drop_expected": (
+                None
+                if args.docker_services
+                else (
+                    broker_identity.get("effective_uid")
+                    if broker_identity is not None
+                    else broker_launch_uid
+                ) == 0
+            ),
+            "broker_managed_by_compose": args.docker_services,
+            "broker_stop_requested_at": (
+                broker_stop_requested_text
+                if broker_stop_requested_text is not None
+                else None
+            ),
+            "simulation_time_at_stop_request": simulation_time_at_stop_request,
+            "process_exit_codes": {
+                name: (
+                    broker_exit_code
+                    if name == "broker" and broker_exit_code is not None
+                    else process.returncode if process is not None else None
+                )
+                for name, process in processes.items()
+            },
+        }
+        if compose_evidence_error is not None:
+            diagnostics["compose_evidence_error"] = compose_evidence_error
         (output / "diagnostics.json").write_text(
-            json.dumps(
-                {
-                    "password_access": password_access,
-                    "broker_launch_uid": password_access["process_uid"],
-                    "broker_process_identity": broker_identity,
-                    "broker_launched_as_non_root": (
-                        broker_identity.get("effective_uid")
-                        if broker_identity is not None
-                        else password_access["process_uid"]
-                    ) not in (None, 0),
-                    "privilege_drop_expected": (
-                        broker_identity.get("effective_uid")
-                        if broker_identity is not None
-                        else password_access["process_uid"]
-                    ) == 0,
-                    "process_exit_codes": {
-                        name: (
-                            broker_exit_code
-                            if name == "broker" and broker_exit_code is not None
-                            else process.returncode if process is not None else None
-                        )
-                        for name, process in processes.items()
-                    },
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n",
+            json.dumps(diagnostics, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
+        if summary is not None:
+            if args.docker_services:
+                summary["sqlite_persistence_metrics"] = (
+                    _sqlite_persistence_metrics(output / "backend.log")
+                )
+            summary["evidence_directory"] = str(output)
+            (output / "summary.json").write_text(
+                json.dumps(summary, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            print(json.dumps({
+                "evidence_directory": summary["evidence_directory"],
+                "simulation_time_at_stop_request": summary[
+                    "simulation_time_at_stop_request"
+                ],
+                "simulation_time_at_broker_kill": summary[
+                    "simulation_time_at_broker_kill"
+                ],
+                "simulation_time_reached": summary["simulation_time_reached"],
+                "broker_exit_code": summary["broker_exit_code"],
+                "all_command_reconciliation": {
+                    key: summary["all_command_reconciliation"][key]
+                    for key in ("published", "acknowledged", "terminal_statuses")
+                },
+                "healthy_command_reconciliation": {
+                    key: summary["healthy_command_reconciliation"][key]
+                    for key in ("published", "acknowledged", "terminal_statuses")
+                },
+                "fallback_signals": summary["fallback_signals"],
+                "sqlite_persistence_metrics": summary.get(
+                    "sqlite_persistence_metrics"
+                ),
+            }, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

@@ -9,20 +9,21 @@ bundle.
 
 ## Verification commands
 
-- Full Python suite: `pytest -q` — **254 passed, 1 skipped**. The skip
-  is the opt-in single-signal SUMO/MQTT pytest described under D03.13.
-- Python lint: `python -m ruff check .` — passed.
-- Dashboard: `npm run lint`, `npm test`, and `npm run build` from
-  `dashboard/` — passed; 38 frontend tests passed.
-- Compose model: `docker compose config --quiet` — passed. Runtime startup did
-  not pass; see D04.08 and the handover.
-- Native-process all-signal runs passed for 60 seconds and two 300-second
-  broker-loss integrations. Docker Compose acceptance remains blocked.
-  Test-file names below were included in the full pytest
-  invocation; they were not all run as separate commands.
-- Separately executed the opt-in single-signal live test with local Mosquitto:
-  `VYRO_RUN_MQTT_E2E=1 pytest sim\tests\test_sumo_mqtt_control_e2e.py -q` —
+- Full Python suite: `python -m pytest -q` — **257 passed, 1 skipped**.
+  The opt-in single-signal live test was then run against the Compose broker:
   **1 passed**.
+- Python lint: `ruff check backend controller sim scripts` — passed.
+- Dashboard `npm.cmd test -- --run`, `npm.cmd run lint`, `npm.cmd run build`,
+  and `npm.cmd audit` — 38 tests passed, lint/build passed, zero vulnerabilities.
+- `docker compose config --quiet` and `docker compose up -d --build
+  --force-recreate backend dashboard` — passed. Mosquitto and backend were
+  healthy; dashboard returned HTTP 200 and its proxied scenario API worked.
+- Two Docker-backed, 300-second all-signal runs reached simulation time 300,
+  injected broker failure at time 240, reconciled command IDs/statuses, and
+  verified fallback for all nine signals; evidence is listed under D03.13.
+- An initial Docker attempt and all earlier native-process and Round 2 failures
+  remain preserved. The first attempt's healthy-period failure was a harness
+  boundary error; the corrected repeat runs are separate evidence directories.
 
 ## P1
 
@@ -39,7 +40,8 @@ bundle.
   in the 60-second run and all 2,295 and 2,223 healthy commands in two
   300-second runs. Both five-minute runs killed the broker at simulation time
   240, reached time 300, persisted complete terminal statuses, and verified
-  fallback on all nine signals. Docker Compose acceptance remains outstanding.
+  fallback on all nine signals. Docker Compose acceptance is separately
+  verified in D03.13.
 
 ### D03.02 — Complete for recorded fixed/VYRO runs
 
@@ -193,7 +195,7 @@ bundle.
 - **Evidence:** Actual reset behavior is verified through dedicated tests; it
   was not exercised during the live M1 run.
 
-### D03.12 — Implemented and tested; Docker observation integration blocked
+### D03.12 — Implemented and tested; Compose availability verified
 
 - **Plan requirement:** Color network edges by speed and show a legend.
 - **Implementation:** Vehicle observations carry optional `edge_id`; backend
@@ -205,11 +207,12 @@ bundle.
   tests cover styling, legend, missing data, and incoming speed observations.
 - **Executed:** Full dashboard lint/tests/build and Python suite.
 - **Evidence:** Incoming observations change the computed road color in tests.
-  Docker-based integration remains blocked by the engine issue.
+  Compose dashboard/backend availability was verified; map rendering was not
+  separately browser-validated.
 
 ## All teams
 
-### D03.13 — Native integrations pass; Docker and remote CI remain open
+### D03.13 — Docker integrations pass; remote CI and heavy-scope items remain open
 
 - **Plan requirement:** Five-minute all-signal live run through the whole
   control path, with contract gaps logged as issues.
@@ -218,26 +221,36 @@ bundle.
   `/api` proxy.
 - **Tests:** `sim/tests/test_sumo_mqtt_control_e2e.py::test_live_sumo_mqtt_command_ack_round_trip`
   is a one-signal round trip, not the five-minute all-signal test.
-- **Executed:** `pytest -q` — 254 passed, one opt-in single-signal test skipped.
-  Separately ran `VYRO_RUN_MQTT_E2E=1 pytest sim\tests\test_sumo_mqtt_control_e2e.py -q`
-  — 1 passed. Final native-process runs are preserved under
+- **Executed:** `python -m pytest -q` — 257 passed, one opt-in test skipped;
+  separately ran the opt-in test against Compose Mosquitto — 1 passed.
+  Final native-process runs are preserved under
   `sim/output/r3-final-60s-simkill40-20261201-173408/`,
   `sim/output/r3-final-300s-simkill240-first-20261201-173541/`, and
   `sim/output/r3-final-300s-simkill240-repeat-20261201-174202/`. They
   reconciled 351, 2,295, and 2,223 healthy commands, respectively, with no
   missing acknowledgments/statuses or shutdown-boundary commands; all nine
   signals had applied acknowledgments and verified post-loss fallback. The
-  five-minute runs persisted 45 post-loss publication failures each. Earlier
-  failed runs remain preserved. The strongest supported root cause was SQLite
-  write-queue backlog; final 300-second maximum queue waits were 328/344 ms
-  after bounded transaction batching. These native runs do not pass Docker
-  acceptance. CI's separate Mosquitto startup error remains unconfirmed.
-  No GitHub issue IDs were created.
+  five-minute native runs persisted 45 post-loss publication failures each.
+  Docker Compose runs are preserved under
+  `sim/output/docker-m1-300s-pass2-round3/` and
+  `sim/output/docker-m1-300s-pass3-round3/`; both reached 300, killed the
+  broker at 240, and verified nine-signal fallback. Their command lifecycle
+  reconciliation files contain command-ID/ack/status maps, including
+  post-disconnection publication-failed IDs. Healthy intervals had zero
+  publication failures/timeouts. Safety rejections were only unconfigured
+  phase transitions (27 and 19). The second Docker run measured 16,722 SQLite
+  samples, with 45.638 ms average and 213.624 ms maximum queue wait.
+  The first Docker attempt exposed a harness cutoff bug: graceful broker-stop
+  latency made post-disconnection failures appear healthy. The monitor now
+  timestamps the stop request, injects SIGKILL at simulation time 240, and
+  reconciles post-run statuses by command ID. Remote CI remains failed on the
+  previously audited commit pending an authorized rerun. No GitHub issue IDs
+  were created.
 
 ## D03 outstanding items
 
-1. Run Docker Compose acceptance after administrator WSL setup and investigate
-   the GitHub Actions Mosquitto startup error after an authorized remote rerun.
+1. Re-run GitHub Actions after approval; run 46622484264/job 142555547329 still
+   fails on the audited commit with `local Mosquitto exited`.
 2. Resolve heavy-route connectivity/backlog; preserve the `arrival=-1`
    validator fix and rerun unchanged 1.5× demand.
 3. Create issue IDs if required by the plan's issue-tracking criterion.
@@ -266,12 +279,12 @@ bundle.
 - The strengthened live harness distinguishes healthy-operation statuses,
   shutdown-boundary commands, post-loss transport failures, and per-signal
   fallback. One 60-second and two 300-second native-process runs now pass
-  their lifecycle and fallback gates. Docker Compose acceptance remains
-  blocked and is not replaced by these runs.
+  their lifecycle and fallback gates. Docker Compose acceptance is separately
+  verified in D03.13.
 
 See [D03_13_defect_register.md](./D03_13_defect_register.md).
 
-## Round 3 native-process integrations (Docker gate still open)
+## Round 3 native-process integrations (Docker gate separately verified)
 
 The original Round 2 five-minute failure at simulation time 24 seconds and
 intermediate failures remain preserved. The strongest supported cause was
@@ -321,5 +334,7 @@ check was corrected to accept that sentinel only when TraCI and matching
 sumolib are co-located in the same SUMO `tools` directory; the rerun then
 passed. The Linux CI run used SUMO 1.25.0 and completed its 450 seed-100 trips,
 but its Mosquitto startup failure remains unconfirmed pending a remote rerun.
-Docker remains unavailable because WSL is not installed and Docker's Linux
-engine returns HTTP 500; see the administrator action in the handover.
+Docker/WSL availability was subsequently restored. See the Docker acceptance
+results in [status_D04.md](./status_D04.md) and
+[handover_D03_D04.md](./handover_D03_D04.md); the historical failure evidence
+is retained.

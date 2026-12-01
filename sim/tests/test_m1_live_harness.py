@@ -1,12 +1,15 @@
 import sqlite3
+import subprocess
 from pathlib import Path
 
 from scripts.run_m1_live import (
     _acknowledged_signals,
     _healthy_interval_failures,
+    _kill_compose_broker,
     _last_simulation_time,
     _reconcile_commands,
     _sanitize_text,
+    _sqlite_persistence_metrics,
 )
 
 
@@ -37,6 +40,27 @@ def test_missing_database_is_waitable_during_startup(tmp_path: Path) -> None:
     assert _acknowledged_signals(tmp_path / "not-yet-created.db") == set()
 
 
+def test_acknowledged_signals_can_be_scoped_to_current_run(tmp_path: Path) -> None:
+    database = tmp_path / "live.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "CREATE TABLE received_acknowledgments "
+            "(signal_id TEXT, applied INTEGER, received_at TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO received_acknowledgments VALUES (?, ?, ?)",
+            [
+                ("old-signal", 1, "2026-12-01T09:59:59+00:00"),
+                ("current-signal", 1, "2026-12-01T10:00:01+00:00"),
+            ],
+        )
+
+    assert _acknowledged_signals(
+        database,
+        received_after="2026-12-01T10:00:00+00:00",
+    ) == {"current-signal"}
+
+
 def test_reconciliation_classifies_command_lifecycle_by_command_id(
     tmp_path: Path,
 ) -> None:
@@ -48,7 +72,7 @@ def test_reconciliation_classifies_command_lifecycle_by_command_id(
                 command_id TEXT, signal_id TEXT, published_at TEXT
             );
             CREATE TABLE received_acknowledgments (
-                command_id TEXT, applied INTEGER, received_at TEXT
+                command_id TEXT, applied INTEGER, received_at TEXT, reason TEXT
             );
             CREATE TABLE acknowledgement_statuses (
                 command_id TEXT, status TEXT, timestamp TEXT
@@ -65,10 +89,10 @@ def test_reconciliation_classifies_command_lifecycle_by_command_id(
             ],
         )
         connection.executemany(
-            "INSERT INTO received_acknowledgments VALUES (?, ?, ?)",
+            "INSERT INTO received_acknowledgments VALUES (?, ?, ?, ?)",
             [
-                ("applied-1", 1, "2026-12-01T10:00:01+00:00"),
-                ("rejected-1", 0, "2026-12-01T10:00:02+00:00"),
+                ("applied-1", 1, "2026-12-01T10:00:01+00:00", "phase applied"),
+                ("rejected-1", 0, "2026-12-01T10:00:02+00:00", "unsafe phase"),
             ],
         )
         connection.executemany(
@@ -78,6 +102,7 @@ def test_reconciliation_classifies_command_lifecycle_by_command_id(
                 ("rejected-1", "rejected", "2026-12-01T10:00:02+00:00"),
                 ("timeout-1", "timeout", "2026-12-01T10:00:08+00:00"),
                 ("timeout-1", "delayed_applied", "2026-12-01T10:00:09+00:00"),
+                ("unpublished-1", "publish_failed", "2026-12-01T10:00:10+00:00"),
             ],
         )
 
@@ -95,10 +120,19 @@ def test_reconciliation_classifies_command_lifecycle_by_command_id(
         "applied": 1,
         "rejected": 1,
         "delayed": 1,
-        "publish_failed": 0,
+        "publish_failed": 1,
         "timed_out": 1,
         "duplicate": 0,
     }
+    assert result["status_ids_without_published_command"] == {
+        "unpublished-1": "publish_failed"
+    }
+    assert result["acknowledgement_by_id"]["rejected-1"] == {
+        "applied": False,
+        "received_at": "2026-12-01T10:00:02+00:00",
+        "reason": "unsafe phase",
+    }
+    assert result["safety_rejection_reasons"] == {"unsafe phase": 1}
 
 
 def test_safety_rejections_are_reconciled_without_masking_delivery_failures() -> None:
@@ -130,7 +164,7 @@ def test_reconciliation_can_scope_to_healthy_interval(tmp_path: Path) -> None:
                 command_id TEXT, signal_id TEXT, published_at TEXT
             );
             CREATE TABLE received_acknowledgments (
-                command_id TEXT, applied INTEGER, received_at TEXT
+                command_id TEXT, applied INTEGER, received_at TEXT, reason TEXT
             );
             CREATE TABLE acknowledgement_statuses (
                 command_id TEXT, status TEXT, timestamp TEXT
@@ -145,8 +179,8 @@ def test_reconciliation_can_scope_to_healthy_interval(tmp_path: Path) -> None:
             ],
         )
         connection.execute(
-            "INSERT INTO received_acknowledgments VALUES (?, ?, ?)",
-            ("new", 1, "2026-12-01T10:00:02+00:00"),
+            "INSERT INTO received_acknowledgments VALUES (?, ?, ?, ?)",
+            ("new", 1, "2026-12-01T10:00:02+00:00", "phase applied"),
         )
 
     result = _reconcile_commands(
@@ -169,7 +203,7 @@ def test_reconciliation_scopes_statuses_to_broker_shutdown_boundary(
                 command_id TEXT, signal_id TEXT, published_at TEXT
             );
             CREATE TABLE received_acknowledgments (
-                command_id TEXT, applied INTEGER, received_at TEXT
+                command_id TEXT, applied INTEGER, received_at TEXT, reason TEXT
             );
             CREATE TABLE acknowledgement_statuses (
                 command_id TEXT, status TEXT, timestamp TEXT
@@ -185,10 +219,10 @@ def test_reconciliation_scopes_statuses_to_broker_shutdown_boundary(
             ],
         )
         connection.executemany(
-            "INSERT INTO received_acknowledgments VALUES (?, ?, ?)",
+            "INSERT INTO received_acknowledgments VALUES (?, ?, ?, ?)",
             [
-                ("healthy", 1, "2026-12-01T10:00:02+00:00"),
-                ("late-ack", 1, "2026-12-01T10:00:11+00:00"),
+                ("healthy", 1, "2026-12-01T10:00:02+00:00", "phase applied"),
+                ("late-ack", 1, "2026-12-01T10:00:11+00:00", "phase applied"),
             ],
         )
         connection.executemany(
@@ -214,3 +248,45 @@ def test_reconciliation_scopes_statuses_to_broker_shutdown_boundary(
     assert result["terminal_statuses"]["applied"] == 1
     assert result["terminal_statuses"]["publish_failed"] == 0
     assert result["terminal_status_by_id"] == {"healthy": "applied"}
+
+
+def test_sqlite_metrics_summarize_queue_and_write_timings(tmp_path: Path) -> None:
+    backend_log = tmp_path / "backend.log"
+    backend_log.write_text(
+        "INFO sqlite_persistence topic=vyro/v1/controller/ack queue_depth=2 "
+        "queued_at_submit=7 queue_wait_ms=12.500 write_ms=3.250\n"
+        "INFO sqlite_persistence topic=vyro/v1/controller/command queue_depth=0 "
+        "queued_at_submit=4 queue_wait_ms=4.500 write_ms=8.000\n",
+        encoding="utf-8",
+    )
+
+    assert _sqlite_persistence_metrics(backend_log) == {
+        "samples": 2,
+        "max_queue_depth": 2,
+        "max_queued_at_submit": 7,
+        "max_queue_wait_ms": 12.5,
+        "average_queue_wait_ms": 8.5,
+        "max_write_ms": 8.0,
+    }
+
+
+def test_compose_broker_failure_uses_immediate_kill(monkeypatch) -> None:
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        if command[1] == "inspect":
+            return subprocess.CompletedProcess(command, 0, stdout="137\n", stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("scripts.run_m1_live.subprocess.run", fake_run)
+
+    assert _kill_compose_broker() == 137
+    assert commands[0] == [
+        "docker",
+        "compose",
+        "kill",
+        "--signal",
+        "SIGKILL",
+        "mosquitto",
+    ]

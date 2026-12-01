@@ -31,11 +31,15 @@ Remains unresolved:
 
 - the heavy scenario did not drain and is blocked by invalid/no-valid-route
   warnings and backlog;
-- Docker Desktop/WSL administrator setup remains blocked, so Compose startup
-  and Docker M1 acceptance remain unexecuted;
 - GitHub Actions run `46622484264`, job `142555547329`, still lacks broker
   stderr/exit-code evidence for `local Mosquitto exited`; no authorized rerun
-  has been made.
+  has been made on the working-tree changes;
+- formal team approval is still needed before treating normal-only operation as
+  an approved scope reduction for the heavy-demand limitation.
+
+Docker was subsequently restored and accepted locally through Compose. See
+the Docker acceptance record below; the earlier Docker/WSL blocker is retained
+as historical evidence only.
 
 The downloadable evidence archive is a local session artifact, not committed to
 the repository. Attach it to the eventual GitHub review manually if desired.
@@ -46,49 +50,64 @@ remain in ignored `sim/output/`.
 ## Executive decision
 
 **D03 and D04 are not fully complete. Do not tag v0.2, push, merge, or declare
-M1 complete.** Native-process integrations are stable, but the mandatory
-Docker gate and remote CI broker diagnosis remain open:
+M1 complete.** The mandatory Docker gate now passes locally; remote CI and the
+heavy-demand/scope decision remain open:
 
-1. Docker Compose model validation passes while Docker Desktop's Linux engine
-   returns HTTP 500. `wsl --status` reports WSL is not installed. An
-   administrator must run `wsl --install` from elevated PowerShell and restart
-   when prompted before Docker Compose acceptance can run.
-2. The native 60-second run reconciled all 351 healthy commands (all applied),
+1. Two Docker Compose five-minute runs reached simulation time 300 and killed
+   Mosquitto at time 240 (exit 137). Healthy command lifecycles reconciled
+   2,385/2,385 (2,358 applied, 27 safety-rejected) and 2,376/2,376 (2,357
+   applied, 19 safety-rejected). Both verified all nine fallbacks. Full
+   command-ID/ack/status maps and sanitized logs are preserved under
+   `sim/output/docker-m1-300s-pass2-round3/` and
+   `sim/output/docker-m1-300s-pass3-round3/`.
+2. The earlier failed Docker attempt exposed a harness boundary issue: graceful
+   broker-stop latency classified nine post-disconnection failures as healthy.
+   The stop-request boundary, immediate broker kill, and time-critical monitor
+   now produce exact tick-240 failure injection; corrected runs had no healthy
+   publication failures or timeouts.
+3. Compose services were verified: Mosquitto/backend healthy, dashboard HTTP
+   200 and scenario proxy operational. Valid MQTT credentials connected,
+   invalid credentials were rejected, and the password file was readable by
+   the active non-root Mosquitto process.
+4. The native 60-second run reconciled all 351 healthy commands (all applied),
    persisted 45 post-loss publication failures, and verified fallback for all
    nine signals.
-3. Two native 300-second runs killed the broker at simulation time 240 and
+5. Two native 300-second runs killed the broker at simulation time 240 and
    reached time 300. They reconciled all 2,295 (2,268 applied, 27
    safety-rejected) and 2,223 (2,205 applied, 18 safety-rejected) healthy
    commands, with no missing acknowledgments/statuses or boundary commands.
    Each persisted 45 post-loss publication failures and verified fallback on
    all nine signals. These are not Docker acceptance.
-4. The real 1.5× heavy-demand run did not drain by 1,800 seconds; its validator
+6. The real 1.5× heavy-demand run did not drain by 1,800 seconds; its validator
    now rejects unfinished trips but the network/routing defect remains open.
-5. Yerevan signals have one actual green phase each, so no genuine competing
+7. Yerevan signals have one actual green phase each, so no genuine competing
    phase optimization is evidenced.
-6. Earlier stalls correlated with SQLite queue pressure. Batched transactions
+8. Earlier stalls correlated with SQLite queue pressure. Batched transactions
    reduced measured max queue waits from more than 15 seconds to 328/344 ms in
-   the two successful five-minute runs. This supports, but does not prove, the
-   persistence-backlog root cause.
-7. CI compatibility, D03.09–D03.12, experiment provenance, and SQLite event
+   native runs; Compose instrumentation measured 16,722 writes, with 45.638 ms
+   average and 213.624 ms maximum queue wait in the repeat run.
+9. CI compatibility, D03.09–D03.12, experiment provenance, and SQLite event
    timestamps have been remediated and tested; D03/D04 details are in the
    status docs/register. No issue IDs were created.
-8. `TUNING_SEEDS=100–109` and `HELD_OUT_SEEDS=1000–1019`; no held-out seed
+10. GitHub Actions run 46622484264/job 142555547329 still fails on the audited
+    baseline commit. No push or remote rerun was performed.
+11. `TUNING_SEEDS=100–109` and `HELD_OUT_SEEDS=1000–1019`; no held-out seed
    was used.
 
 ## Verification commands actually run
 
 | Command | Result |
 |---|---|
-| `pytest -q` | 254 passed, 1 skipped. Live opt-in environment variable was unset. |
-| `ruff check .` | Passed. |
+| `python -m pytest -q` | 257 passed, 1 opt-in test skipped; separately ran the opt-in live SUMO/MQTT test against the Compose broker: 1 passed. |
+| `ruff check backend controller sim scripts` | Passed. |
 | `python -m pyright sim\headless_runner.py sim\build_comparison_csv.py sim\tripinfo_to_metrics.py` | 0 errors. A repository-wide pyright invocation still reports existing errors outside these focused files. |
-| `npm run lint` in `dashboard/` | Passed. |
-| `npm test` in `dashboard/` | 11 test files, 38 tests passed. |
-| `npm run build` in `dashboard/` | TypeScript check and Vite production build passed. |
-| `docker compose config --quiet` | Passed; this validates configuration only, not service startup. |
-| `docker compose up -d --build` | Failed because Docker Desktop Linux-engine API `/_ping` returned HTTP 500. |
-| `docker info --format '{{.ServerVersion}}'` | Failed with the Docker API response reproduced below. |
+| `npm.cmd run lint` in `dashboard/` | Passed. |
+| `npm.cmd test -- --run` in `dashboard/` | 11 test files, 38 tests passed. |
+| `npm.cmd run build` in `dashboard/` | TypeScript check and Vite production build passed. |
+| `npm.cmd audit` in `dashboard/` | Zero vulnerabilities. |
+| `docker compose config --quiet` and `docker info --format '{{.ServerVersion}}'` | Passed. |
+| `docker compose up -d --build --force-recreate backend dashboard` | Passed; Mosquitto/backend healthy, dashboard available. |
+| Two `python scripts\run_m1_live.py --docker-services --live-seconds 300 --broker-kill-after 240 --realtime-delay 1 --output-dir ...` runs | Both reached 300, broker killed at 240, all nine fallbacks verified, full per-command status evidence saved. |
 | `python sim\run_demand_scenario.py --seed 100 --scenario heavy --output-dir sim\output\d03-heavy-seed100 --additional-files sim\plans\yerevan_v0_webster.add.xml` | Real SUMO ran to 1,800 s and failed drain validation; exact counts below. |
 
 The historical Round 2 runs used these exact commands:
@@ -212,7 +231,8 @@ readiness checks and captures sanitized startup diagnostics; remote
 verification still requires an authorized CI rerun. Local SUMO 1.28.0 and
 sumolib 1.28.0 are compatible; bundled TraCI's `0.0.0` placeholder is accepted
 only when both tools share the same SUMO `tools` directory. Docker Compose
-acceptance remains blocked by the WSL administrator requirement below.
+acceptance was later completed locally; the historical WSL blocker is
+documented below as resolved.
 
 ## Historical Round 2 live evidence
 
@@ -373,7 +393,11 @@ restricting OD generation to validated connected edges. Each changes the
 experiment scope and needs approval; no arbitrary replacement or demand
 reduction was made.
 
-## Docker Desktop blocker and administrator action
+## Historical Docker Desktop blocker (resolved)
+
+The following blocker and requested administrator action are retained for
+audit history. The user subsequently enabled virtualization, installed WSL 2,
+and restored Docker Desktop's Linux engine; the current Compose gate passed.
 
 Observed Docker CLI error:
 
@@ -383,14 +407,15 @@ request returned 500 Internal Server Error for API route and version http://%2F%
 
 The Compose attempt also failed while pinging the Docker Desktop Linux engine
 with HTTP 500. `docker compose config --quiet` succeeds because it does not
-need a running daemon. `wsl --status` reports that WSL is not installed. Required human action: from
-elevated PowerShell, run the standard WSL installer and restart when prompted:
+need a running daemon. At the earlier audit cut, `wsl --status` reported that WSL was not installed.
+The previously requested action was:
 
 ```powershell
 wsl --install
 ```
 
-After restart, start Docker Desktop and verify the engine:
+The environment limitation is now resolved; no administrator action remains.
+The following commands now succeed and are recorded in the current acceptance:
 
 ```powershell
 docker info
@@ -398,11 +423,33 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Only after services start and their health/integration checks pass can
-D04.08/D04.13 be closed. The existing Windows Mosquitto service occupies port
-1883; Compose maps host access on 1884, while container-to-container MQTT uses
-1883. Do not stop services or change safety constraints to work around the
-blocker.
+The existing Windows Mosquitto service occupies port 1883; Compose maps host
+access on 1884, while container-to-container MQTT uses 1883. No host service
+was stopped and no safety constraint was changed.
+
+## Current Docker Compose acceptance
+
+The two accepted runs were invoked on `fix/d03-d04-remediation` with:
+
+```powershell
+python scripts\run_m1_live.py --docker-services --live-seconds 300 --broker-kill-after 240 --realtime-delay 1 --output-dir sim\output\docker-m1-300s-pass2-round3
+python scripts\run_m1_live.py --docker-services --live-seconds 300 --broker-kill-after 240 --realtime-delay 1 --output-dir sim\output\docker-m1-300s-pass3-round3
+```
+
+Both reached exactly simulation time 300 and killed the Compose Mosquitto
+container at simulation tick 240 (exit code 137). All nine signals entered
+fixed-time fallback. The per-run `command_lifecycle_reconciliation.json`
+files scope command, acknowledgment, and terminal-status IDs to the exact run
+window. Sanitized service logs and process evidence are in the same directories.
+The repeat's SQLite instrumentation recorded 16,722 writes, 45.638 ms average
+and 213.624 ms maximum queue wait. The initial false-failure attempt is
+preserved under `sim/output/docker-m1-300s-run1-round3/` and is not counted as
+an acceptance run.
+
+See [status_D04.md](./status_D04.md) for per-run command counts, safety
+rejections, service health, tests, and remaining gates. Docker acceptance
+passes; the remote CI failure and heavy-demand/scope decision still prevent
+declaring M1 complete.
 
 ## Audit and release handling
 

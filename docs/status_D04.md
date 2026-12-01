@@ -4,26 +4,23 @@ Audit cut: 2026-12-01. Source of requirements: the user-supplied
 `VYRO_MVP_Plan_to_14th_December.docx`, section “4th December”. The source DOCX
 is outside this repository; task requirements below are summarized from it.
 See [handover_D03_D04.md](./handover_D03_D04.md) for the combined task audit,
-run metrics, live per-signal counts, Docker failure, and evidence bundle.
+run metrics, live per-signal counts, Docker acceptance, and evidence bundle.
 
 ## Verification commands
 
-- `pytest -q` — **254 passed, 1 skipped**; skipped test:
-  `sim/tests/test_sumo_mqtt_control_e2e.py`, gated on
-  `VYRO_RUN_MQTT_E2E=1`.
-- The opt-in single-signal test was separately run with a local broker:
-  `VYRO_RUN_MQTT_E2E=1 pytest sim\tests\test_sumo_mqtt_control_e2e.py -q` —
-  **1 passed**.
-- `python -m ruff check .` — passed.
+- `python -m pytest -q` — **257 passed, 1 skipped**; the opt-in single-signal
+  live SUMO/MQTT test was separately run against Compose Mosquitto — **1 passed**.
+- `ruff check backend controller sim scripts` — passed.
 - `python -m pyright sim\headless_runner.py sim\build_comparison_csv.py sim\tripinfo_to_metrics.py`
   — passed. Repository-wide pyright is not clean due to existing errors in
   unrelated backend/controller/bridge/test files.
-- From `dashboard/`: `npm run lint`, `npm test`, and `npm run build`
-  — passed; 38 frontend tests passed.
-- `docker compose config --quiet` — passed.
-- `docker compose up -d --build` and `docker info --format '{{.ServerVersion}}'`
-  — failed because Docker Desktop's Linux engine returned HTTP 500. No Compose
-  services were verified running.
+- From `dashboard/`: `npm.cmd run lint`, `npm.cmd test -- --run`, and
+  `npm.cmd run build` passed; 38 frontend tests passed. `npm.cmd audit` found
+  zero vulnerabilities.
+- `docker compose config --quiet` and `docker info --format '{{.ServerVersion}}'`
+  passed. The Linux Docker engine is operational; Compose services were built,
+  started, and health-checked. Two Docker-backed five-minute integrations are
+  recorded below.
 
 The full suite covers the test files listed per task below; those files were
 not all invoked as separate pytest commands. The actual SUMO experiment files
@@ -160,25 +157,26 @@ history.
   ms, supporting the earlier backlog diagnosis. These are native-process runs,
   not Docker acceptance; see D03.13 and the handover.
 
-### D04.08 — Blocked at Docker runtime
+### D04.08 — Docker Compose runtime verified
 
 - **Plan requirement:** `docker compose up` starts Mosquitto, backend, and
   dashboard.
 - **Implementation/files:** `compose.yaml`, `backend/Dockerfile`,
+  `backend/logging.json`,
   `dashboard/Dockerfile`, `dashboard/nginx.conf`,
   `mosquitto/config/mosquitto.conf`.
 - **Tests:** `backend/tests/test_compose_config.py`,
   `backend/tests/test_compose_integration.py`.
-- **Executed:** `docker compose config --quiet` passed;
-  `docker compose up -d --build` and `docker info --format '{{.ServerVersion}}'`
-  failed.
-- **Evidence/blocker:** Docker Desktop Linux-engine API request returned:
-  `request returned 500 Internal Server Error for API route and version http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/v1.56/info, check if the server supports the requested API version`.
-  The Compose startup attempt also returned HTTP 500 on the Docker engine
-  `/_ping` request. `wsl --status` confirms WSL is not installed. No container
-  startup or Docker health check is claimed. Required human action: from
-  elevated PowerShell, run `wsl --install` and restart when prompted; then
-  start Docker Desktop and verify its Linux engine before rerunning Compose.
+- **Executed:** `docker compose config --quiet`,
+  `docker compose up -d --build --force-recreate backend dashboard`,
+  authenticated MQTT positive/negative probes, backend health, dashboard HTTP
+  and proxied scenario API checks.
+- **Evidence:** Mosquitto and backend were healthy; dashboard was running and
+  returned HTTP 200. Compose defaulted to all nine IDs from `sim/signals.json`.
+  The broker password file was mode 600, owned by UID/GID 1883, and the active
+  Mosquitto process ran as UID 1883. The backend became unhealthy only during
+  intentional broker-loss injection, then returned healthy after broker
+  restart. No Docker permission bypass or security weakening was used.
 
 ### D04.09 — CI compatibility fix implemented; remote verification pending
 
@@ -252,67 +250,60 @@ history.
 
 ## All teams
 
-### D04.13 — Incomplete; do not tag v0.2
+### D04.13 — Docker gate passes; M1 remains incomplete
 
 - **Plan requirement:** Start with Docker Compose; pass five-minute
   all-signal run and broker-kill fallback; tag v0.2.
-- **Implementation/files:** `compose.yaml`, `scripts/run_m1_live.py`,
-  backend/bridge/dashboard code and workflow.
+- **Implementation/files:** `compose.yaml`, `backend/Dockerfile`,
+  `backend/logging.json`, `scripts/run_m1_live.py`, backend/bridge/dashboard
+  code and workflow.
 - **Tests:** Compose config/integration tests and the opt-in single-signal
   pytest; full suite as above.
-- **Executed:** Compose configuration and the opt-in single-signal test passed.
-  Final-code native-process 60-second and two 300-second all-signal runs
-  passed. `docker compose up -d --build` remains blocked because the Docker
-  Linux engine returns HTTP 500 and WSL is not installed.
-- **Evidence:** All healthy-period commands in the 60-second and both
-  300-second runs had acknowledgments and terminal statuses; all nine signals
-  entered verified fallback after broker loss. The two five-minute runs
-  reached simulation time 300 and killed the broker at 240. This satisfies
-  the native integration criteria but not the mandatory Docker Compose gate.
-  D04.13 remains incomplete; no v0.2 tag was created.
+- **Executed:** Compose services were built, health-checked, and exercised in
+  two genuine 300-second all-signal integrations. The opt-in single-signal
+  live test also passed against the Compose broker.
+- **Evidence:** Both Docker runs reached simulation time 300 and killed
+  Mosquitto at simulation time 240 (exit code 137). Healthy command lifecycles
+  reconciled 2,385/2,385 (2,358 applied, 27 safety-rejected) and 2,376/2,376
+  (2,357 applied, 19 safety-rejected), with zero healthy timeouts/publication
+  failures and all nine fallbacks. Post-loss failures were persisted with
+  command IDs and terminal statuses. M1 remains incomplete because remote CI
+  run 46622484264 still fails and the heavy-demand/normal-only scope decision
+  remains unresolved; no v0.2 tag was created.
 
-## Remaining administrator action
+## Remaining acceptance blockers
 
-`wsl --status` reports that WSL is not installed. From elevated PowerShell,
-install WSL and restart when prompted:
-
-```powershell
-wsl --install
-```
-
-After reboot, start Docker Desktop and verify its Linux engine, then rerun the
-Compose acceptance:
-
-```powershell
-docker info
-docker compose up -d --build
-docker compose ps
-```
+- Obtain approval to rerun remote CI; the failed run was on the audited
+  baseline commit and no push was made.
+- Resolve the documented heavy-route/backlog limitation or obtain formal
+  approval for the plan-permitted normal-only scope reduction. Demand and
+  network topology were not changed.
+- No administrator action is currently required for Docker/WSL.
 
 ## Remediation update
 
-- Docker was rechecked after remediation. The Linux engine API still returned
-  HTTP 500, so no Compose service health or Docker M1 run is claimed.
+- Docker/WSL was restored by the user. Compose validation, build, service
+  health, authenticated MQTT, dashboard/backend access, and two Docker M1
+  runs now pass; the earlier HTTP 500 is retained as historical evidence.
 - The latest fixed/VYRO libsumo reruns for seeds 100–102 are under
   `sim/output/r2-experiment-round3/`. Each pair used the same route file for
   that seed; runtime versions, completion evidence, and source/input hashes
   are preserved.
 - Seed policy now matches the MVP plan: `TUNING_SEEDS=100–109` and
   `HELD_OUT_SEEDS=1000–1019`; no held-out seed was used.
-- `scripts/run_m1_live.py` now requires all configured signals to have applied
-  acknowledgments and reconciles command-ID statuses throughout healthy
-  operation. The final-code 60-second run reconciled 351/351 commands, and
-  two 300-second runs reconciled 2,295/2,295 and 2,223/2,223 commands. Each run
-  verified broker-loss fallback for all nine signals.
+- `scripts/run_m1_live.py` requires applied acknowledgments for all configured
+  signals and reconciles published and unpublished command IDs with terminal
+  statuses. It scopes healthy-period checks to the broker-stop request and
+  injects the Docker broker failure at simulation time 240.
 - `SQLiteMessageLogger` timestamps events at submission, batches async writes
   in bounded transactions with per-write savepoints, and avoids retention
   scans until the configured message limit is exceeded. The two final
   300-second runs measured maximum queue waits of 328 and 344 ms.
-- D04.08, D04.13, M1 completion, tags, push, merge, and release declaration
-  remain blocked until Docker/WSL setup succeeds.
+- Docker acceptance passed. M1 completion, v0.2 tagging, push, merge, and
+  release declaration remain blocked by remote CI and the outstanding
+  heavy-demand/scope decision.
 
-The Compose stack and health checks must pass before D04.08/D04.13 can be
-closed. Do not tag v0.2 or declare M1 complete while that gate is blocked.
+Do not tag v0.2 or declare M1 complete while the remaining gates are open.
 
 ## Round 3 live integration (native-process; not Docker acceptance)
 
@@ -358,3 +349,61 @@ than a hardcoded 30-second frontend timeout. The CI npm advisory affected
 dev-only `cross-spawn@7.0.6` through ESLint; `npm ls --omit=dev` found no
 production instance. The lockfile resolves compatible `cross-spawn@7.1.2`;
 `npm ci` and `npm audit` passed with zero reported vulnerabilities.
+
+## Docker Compose M1 acceptance
+
+Docker Desktop's Linux engine and Compose were operational. `docker info`,
+`docker compose config --quiet`, the Compose build, and service health checks
+passed. The backend and Mosquitto were healthy; the dashboard was running,
+returned HTTP 200, and successfully proxied the scenario start/stop API.
+Configured MQTT credentials connected and an invalid password was rejected.
+The broker password file remained mode 600 and owned by the active Mosquitto
+UID/GID 1883; its parent directories were searchable by that service account.
+Host SUMO and Python TraCI both reported version 1.28.0.
+
+The first Docker attempt is preserved under
+`sim/output/docker-m1-300s-run1-round3/` but is not counted as acceptance: the
+harness used the time after graceful Compose shutdown returned as its healthy
+boundary, so failures after broker termination were misclassified as healthy.
+The saved broker log shows the process terminated after simulation tick 240;
+the error was in test-window classification, not a healthy-period MQTT fault.
+The harness now timestamps the stop request, uses immediate SIGKILL for the
+requested broker-loss injection, and does not perform database scans in the
+time-critical simulation monitor.
+
+Two corrected Docker runs passed:
+
+| Evidence directory | Simulation / broker kill | Healthy commands | Terminal lifecycle | Fallback |
+|---|---:|---|---|---|
+| `sim/output/docker-m1-300s-pass2-round3/` | 300 / 240; broker exit 137 | 2,385/2,385 acknowledged; 2,358 applied, 27 safety-rejected | 2,394 published command IDs; 2,385 acknowledgments; nine post-loss timeouts and 36 failed-publication command IDs; no missing terminal status | all nine signals |
+| `sim/output/docker-m1-300s-pass3-round3/` | 300 / 240; broker exit 137 | 2,376/2,376 acknowledged; 2,357 applied, 19 safety-rejected | 2,376 published command IDs; 45 failed-publication command IDs after loss injection began; no missing terminal status | all nine signals |
+
+Every rejected command was rejected because `phase transition is not
+configured`; phase safety was not weakened. Healthy-period publication-failure
+and timeout counts were zero in both runs. Per-command acknowledgment and
+terminal-status maps are in each run's
+`command_lifecycle_reconciliation.json`; sanitized Mosquitto/backend/bridge/
+dashboard logs, process-health records, tripinfo, diagnostics, Compose state,
+and summaries are alongside them. The 45 failed-publication IDs are explicit
+terminal status records even though the broker could not accept those
+commands.
+
+After enabling INFO-level backend instrumentation in the Compose image, the
+repeat run recorded 16,722 SQLite persistence samples: average queue wait
+45.638 ms, maximum 213.624 ms, maximum queued-at-submit 108, maximum queue
+depth 84, and maximum write time 197.501 ms. The earlier corrected run preceded
+the logging change and therefore has no SQLite timing samples; its lifecycle
+evidence remains valid.
+
+The full Python suite passed 257 tests with one opt-in skip; the opt-in live
+SUMO/MQTT test then passed separately. Ruff passed. Dashboard tests (38),
+lint, TypeScript/production build, and `npm audit` (zero vulnerabilities)
+passed. The standalone opt-in test ran after the Docker runs and intentionally
+used a separate command bus; the Compose backend recorded its unmatched
+acknowledgment as `unknown`, outside both integration evidence windows.
+Mosquitto and backend were restarted after acceptance and finished healthy;
+the dashboard remained available.
+
+Remote CI remains unverified on these working-tree changes. The independently
+inspected run 46622484264/job 142555547329 is still failed on commit
+`97a2d6a89cc0338b59257d195fc30848ce73f861`; no push or rerun was performed.
