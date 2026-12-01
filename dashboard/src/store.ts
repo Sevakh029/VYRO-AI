@@ -1,11 +1,13 @@
 import {
   messageTimestamp,
+  isCommandLifecycleStatus,
   parseTopicMessage,
   STALE_THRESHOLD_MS,
   VEHICLE_STATE_TTL_MS,
   type AckMessage,
   type AuxiliaryTopicMessage,
   type CommandMessage,
+  type CommandLifecycleStatus,
   type DashboardMessage,
   type IntersectionState,
   type MetricsSnapshot,
@@ -114,6 +116,12 @@ function getCommandId(message: CommandMessage | AckMessage): string {
   return message.command_id;
 }
 
+function isLifecycleStatus(
+  message: CommandMessage | AckMessage,
+): message is CommandLifecycleStatus {
+  return isCommandLifecycleStatus(message);
+}
+
 function upsertCommand(
   history: TrackedItem<CommandMessage | AckMessage>[],
   incoming: TrackedItem<CommandMessage | AckMessage>,
@@ -126,6 +134,12 @@ function upsertCommand(
   );
 
   if (index >= 0) {
+    if (
+      isLifecycleStatus(history[index].value) &&
+      !isLifecycleStatus(message)
+    ) {
+      return history;
+    }
     const updated = [...history];
     updated[index] = incoming;
     return updated;

@@ -73,3 +73,17 @@ def test_decide_emits_no_action_for_unconfigured_observed_phase() -> None:
     state = SystemState("intersection-1", 9, 20, {"east": 8}, TIMESTAMP)
 
     assert decide(state, SIGNALS) == []
+
+
+def test_phase_pressure_uses_only_relevant_approach_detectors() -> None:
+    state = SystemState(
+        "intersection-1",
+        0,
+        25,
+        {"north": 9, "east": 1},
+        TIMESTAMP,
+    )
+    actions = decide(state, SIGNALS)
+
+    assert len(actions) == 1
+    assert actions[0].phase == 0

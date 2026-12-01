@@ -24,8 +24,8 @@ VALID_MESSAGES = [
         "vyro/v1/vehicle/state",
         {
             "vehicle_id": "vehicle-1",
-            "latitude": 40.18,
-            "longitude": 44.51,
+            "latitude": 40.20,
+            "longitude": 44.49,
             "speed_mps": 12.5,
             "timestamp": UTC_TIMESTAMP,
         },

@@ -1,6 +1,8 @@
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Event
 
 import pytest
 from vyro_backend.message_handler import MQTTMessageHandler
@@ -36,6 +38,87 @@ def test_database_initializes_and_stores_received_message(tmp_path) -> None:
         UTC_TIMESTAMP.isoformat(),
         "0.2",
     )
+
+
+def test_wal_writer_completes_while_reader_holds_snapshot(tmp_path) -> None:
+    database = tmp_path / "concurrent.db"
+    logger = SQLiteMessageLogger(database)
+    logger.initialize()
+    reader = sqlite3.connect(database)
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM received_messages").fetchone()
+
+    future = logger.log_async("vyro/v1/vehicle/state", b"payload")
+    assert future.result(timeout=5) > 0
+
+    reader.rollback()
+    reader.close()
+    logger.close()
+
+
+def test_flush_waits_for_write_queued_while_batch_is_writing(tmp_path, monkeypatch) -> None:
+    logger = SQLiteMessageLogger(tmp_path / "flush.db")
+    started = Event()
+    release = Event()
+    initialize = logger.initialize
+
+    def wait_then_initialize():
+        started.set()
+        assert release.wait(timeout=5)
+        initialize()
+
+    monkeypatch.setattr(logger, "initialize", wait_then_initialize)
+    first = logger.log_async("vyro/v1/vehicle/state", b"first")
+    assert started.wait(timeout=5)
+    second = logger.log_async("vyro/v1/vehicle/state", b"second")
+
+    with ThreadPoolExecutor() as executor:
+        flush = executor.submit(logger.flush, timeout=5)
+        release.set()
+        flush.result(timeout=5)
+
+    assert first.result(timeout=5) > 0
+    assert second.result(timeout=5) > 0
+    logger.close()
+
+
+def test_async_batch_keeps_other_writes_when_one_operation_fails(tmp_path) -> None:
+    database = tmp_path / "partial-failure.db"
+    logger = SQLiteMessageLogger(database)
+    first = logger.log_async("vyro/v1/vehicle/state", b"first")
+    failed = logger.log_decision_async({})
+    last = logger.log_async("vyro/v1/intersection/state", b"last")
+
+    with pytest.raises(KeyError):
+        failed.result(timeout=5)
+    logger.close()
+
+    with sqlite3.connect(database) as connection:
+        rows = connection.execute(
+            "SELECT topic, payload FROM received_messages ORDER BY id"
+        ).fetchall()
+    assert first.result(timeout=5) > 0
+    assert last.result(timeout=5) > 0
+    assert rows == [
+        ("vyro/v1/vehicle/state", b"first"),
+        ("vyro/v1/intersection/state", b"last"),
+    ]
+
+
+def test_close_drains_queued_writes(tmp_path) -> None:
+    database = tmp_path / "close-drain.db"
+    logger = SQLiteMessageLogger(database)
+    futures = [
+        logger.log_async("vyro/v1/vehicle/state", str(index).encode())
+        for index in range(10)
+    ]
+
+    logger.close()
+
+    assert all(future.result(timeout=5) > 0 for future in futures)
+    with sqlite3.connect(database) as connection:
+        count = connection.execute("SELECT COUNT(*) FROM received_messages").fetchone()[0]
+    assert count == len(futures)
 
 
 def test_multiple_messages_and_topics_are_separate_records(tmp_path) -> None:
@@ -171,8 +254,8 @@ def test_message_handler_logs_before_validation_and_preserves_messages(tmp_path)
     valid = json.dumps(
         {
             "vehicle_id": "vehicle-1",
-            "latitude": 40.18,
-            "longitude": 44.51,
+            "latitude": 40.20,
+            "longitude": 44.49,
             "speed_mps": 12.5,
             "timestamp": UTC_TIMESTAMP.isoformat(),
         }
@@ -206,6 +289,40 @@ def test_logger_rejects_naive_received_at(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="timezone-aware"):
         logger.log_message("vyro/v1/vehicle/state", b"payload")
+
+    logger.close()
+
+
+def test_acknowledgement_status_uses_event_timestamp(tmp_path) -> None:
+    database = tmp_path / "statuses.db"
+    logger = SQLiteMessageLogger(database)
+    status = {
+        "command_id": "command-1",
+        "status": "timeout",
+        "timestamp": UTC_TIMESTAMP.isoformat(),
+    }
+
+    logger.log_acknowledgement_status(status)
+    logger.close()
+
+    with sqlite3.connect(database) as connection:
+        timestamp, payload = connection.execute(
+            "SELECT timestamp, payload FROM acknowledgement_statuses"
+        ).fetchone()
+    assert timestamp == UTC_TIMESTAMP.isoformat()
+    assert json.loads(payload)["timestamp"] == UTC_TIMESTAMP.isoformat()
+
+
+def test_logger_rejects_naive_acknowledgement_status_timestamp(tmp_path) -> None:
+    logger = SQLiteMessageLogger(tmp_path / "naive-status.db")
+    status = {
+        "command_id": "command-1",
+        "status": "timeout",
+        "timestamp": "2026-11-22T16:30:00",
+    }
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        logger.log_acknowledgement_status(status)
 
     logger.close()
 
@@ -374,3 +491,25 @@ def test_rejected_acknowledgement_is_stored_separately(tmp_path) -> None:
 
     logger.close()
     assert row == ("command-rejected", 0, "invalid phase")
+
+
+def test_timeout_status_is_persisted_with_command_id(tmp_path) -> None:
+    database = tmp_path / "status.db"
+    logger = SQLiteMessageLogger(database)
+
+    record_id = logger.log_acknowledgement_status({
+        "command_id": "command-timeout",
+        "status": "timeout",
+        "reason": "acknowledgment timeout",
+        "signal_id": "signal-1",
+        "topic": "vyro/v1/controller/ack",
+    })
+
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT command_id, status, reason FROM acknowledgement_statuses WHERE id = ?",
+            (record_id,),
+        ).fetchone()
+
+    logger.close()
+    assert row == ("command-timeout", "timeout", "acknowledgment timeout")

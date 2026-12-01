@@ -24,7 +24,7 @@ UTC_TIMESTAMP = "2026-11-20T10:00:00Z"
             {
                 "vehicle_id": "vehicle-1",
                 "latitude": 40.18,
-                "longitude": 44.51,
+                "longitude": 44.49,
                 "speed_mps": 12.5,
                 "heading_deg": 90,
                 "timestamp": UTC_TIMESTAMP,
@@ -109,7 +109,7 @@ def test_valid_schema_instances(model: type, payload: dict) -> None:
             {
                 "vehicle_id": "vehicle-1",
                 "latitude": 91,
-                "longitude": 44.51,
+                "longitude": 44.49,
                 "speed_mps": 1,
                 "timestamp": UTC_TIMESTAMP,
             },
@@ -203,7 +203,7 @@ def test_schema_version_defaults_to_0_2_and_accepts_explicit_value() -> None:
     payload = {
         "vehicle_id": "vehicle-1",
         "latitude": 40.18,
-        "longitude": 44.51,
+        "longitude": 44.49,
         "speed_mps": 12.5,
         "timestamp": UTC_TIMESTAMP,
     }

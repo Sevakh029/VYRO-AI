@@ -10,6 +10,7 @@ from vyro_controller.decide import decide
 from vyro_controller.safety import SignalSafety, signal_safety_from_dict, validate_action
 from vyro_controller.state import Action as StateAction
 from vyro_controller.state import SystemState
+from vyro_controller.sumo_config import adapt_sumo_signal_records
 from vyro_controller.types import Action as ControllerAction
 from vyro_controller.types import parse_signals_config
 
@@ -63,6 +64,11 @@ def _legacy_signal_safety_config(raw: dict[str, object]) -> dict[str, object]:
             "minimum_green_s": float(duration) if kind != "yellow" else 0.0,
             "yellow_s": float(duration) if kind == "yellow" else 0.0,
             "all_red_s": float(duration) if kind == "all_red" else 0.0,
+            "detectors": (
+                list(raw.get("approaches", []))
+                if kind == "green" and isinstance(raw.get("approaches"), list)
+                else []
+            ),
         })
 
     if yellow_phase is None or all_red_phase is None:
@@ -91,22 +97,31 @@ def _pressure_configs_from_safety(
 ) -> dict[str, object]:
     signals: dict[str, object] = {}
     for signal_id, config in signal_configs.items():
-        green_phases = [
-            phase.phase for phase in config.phases if phase.kind == "green"
-        ]
         phases: dict[str, object] = {}
         for phase in config.phases:
+            if phase.allowed_next is not None:
+                allowed_next = list(phase.allowed_next)
+            elif phase.kind == "green":
+                allowed_next = [config.yellow_phase]
+            elif phase.kind == "yellow":
+                allowed_next = [config.all_red_phase]
+            else:
+                allowed_next = [
+                    item.phase for item in config.phases if item.kind == "green"
+                ]
             phases[str(phase.phase)] = {
-                "min_green_s": phase.minimum_green_s,
+                "kind": phase.kind,
+                "min_green_s": (
+                    phase.minimum_green_s
+                    if phase.kind == "green"
+                    else phase.yellow_s
+                    if phase.kind == "yellow"
+                    else phase.all_red_s
+                ),
                 "yellow_s": phase.yellow_s,
                 "all_red_s": phase.all_red_s,
-                "allowed_next": (
-                    [candidate for candidate in green_phases if candidate != phase.phase]
-                    if phase.kind == "green"
-                    else [config.all_red_phase]
-                    if phase.kind == "yellow"
-                    else None
-                ),
+                "detectors": list(phase.detector_ids),
+                "allowed_next": allowed_next,
             }
         signals[signal_id] = {"phases": phases}
     return {"signals": signals}
@@ -153,15 +168,16 @@ class BackendOrchestrator:
             if controlled_signal_ids is not None
             else None
         )
-        self.signal_configs = (
-            dict(signal_configs)
-            if signal_configs is not None
-            else self._load_signal_configs(signal_config_path)
-        )
-        if controller is _hold_current_phase and self.signal_configs:
+        if signal_configs is not None:
+            self.signal_configs = dict(signal_configs)
             pressure_configs = parse_signals_config(
                 _pressure_configs_from_safety(self.signal_configs)
             )
+        else:
+            self.signal_configs, pressure_configs = self._load_signal_configs(
+                signal_config_path
+            )
+        if controller is _hold_current_phase and self.signal_configs:
             self.controller = lambda state: decide(state, pressure_configs)
         self.decision_logger = decision_logger
         self._tick_lock = threading.Lock()
@@ -170,9 +186,11 @@ class BackendOrchestrator:
         self._stop_event = threading.Event()
 
     @staticmethod
-    def _load_signal_configs(path: str | None) -> dict[str, SignalSafety]:
+    def _load_signal_configs(
+        path: str | None,
+    ) -> tuple[dict[str, SignalSafety], dict[str, object]]:
         if path is None:
-            return {}
+            return {}, {}
         with open(path, encoding="utf-8") as config_file:
             document = json.load(config_file)
         if isinstance(document, dict):
@@ -181,6 +199,19 @@ class BackendOrchestrator:
             entries = document
         if not isinstance(entries, list):
             raise ValueError("trusted signal configuration must contain a signals array")
+        if all(
+            isinstance(raw, dict)
+            and isinstance(raw.get("phases"), list)
+            and all(
+                isinstance(phase, dict)
+                and "state" in phase
+                and ("index" in phase or "phase" in phase)
+                for phase in raw["phases"]
+            )
+            for raw in entries
+        ):
+            controller_configs, safety_configs = adapt_sumo_signal_records(entries)
+            return safety_configs, controller_configs
         configs: dict[str, SignalSafety] = {}
         for raw in entries:
             if not isinstance(raw, dict):
@@ -189,15 +220,21 @@ class BackendOrchestrator:
                 raw = _legacy_signal_safety_config(raw)
             config = signal_safety_from_dict(raw)
             configs[config.signal_id] = config
-        return configs
+        return configs, parse_signals_config(_pressure_configs_from_safety(configs))
 
     def _pressure_per_phase(self, state: SystemState) -> dict[str, float]:
-        total = sum(state.detector_counts.values())
         config = self.signal_configs.get(state.intersection_id)
         if config is None:
-            return {str(state.phase_id): float(total)}
+            return {str(state.phase_id): float(sum(state.detector_counts.values()))}
         return {
-            str(phase.phase): float(total)
+            str(phase.phase): float(
+                sum(
+                    state.detector_counts.get(detector_id, 0)
+                    for detector_id in phase.detector_ids
+                )
+                if phase.detector_ids
+                else sum(state.detector_counts.values())
+            )
             for phase in config.phases
             if phase.kind == "green"
         }

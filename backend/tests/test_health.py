@@ -75,3 +75,23 @@ def test_state_endpoint_returns_empty_state_before_messages() -> None:
     assert "vehicles" in response.json()
     assert "intersections" in response.json()
     assert "commands" in response.json()
+
+
+def test_scenario_reset_clears_runtime_state() -> None:
+    from vyro_backend.app import traffic_state
+
+    traffic_state.set_scenario("normal", "running", "vyro")
+    traffic_state._vehicles["vehicle-1"] = object()
+
+    with TestClient(app) as client:
+        reset = client.post(
+            "/scenario",
+            json={"name": "normal", "action": "reset", "policy": "vyro"},
+        )
+        snapshot = client.get("/state").json()
+
+    assert reset.status_code == 200
+    assert reset.json() == {"name": "normal", "status": "stopped", "policy": "fixed"}
+    assert snapshot["vehicles"] == {}
+    assert snapshot["intersections"] == {}
+    assert snapshot["commands"] == {}

@@ -96,3 +96,25 @@ def test_validate_completed_run_rejects_unfinished_tripinfo(tmp_path: Path) -> N
 
     with pytest.raises(RuntimeError, match="unfinished"):
         validate_completed_run(summary_file, tripinfo_file)
+
+
+def test_validate_completed_run_rejects_arrival_minus_one(tmp_path: Path) -> None:
+    summary_file = tmp_path / "summary.xml"
+    tripinfo_file = tmp_path / "tripinfo.xml"
+    _write_summary(
+        summary_file,
+        time=900,
+        loaded=1,
+        inserted=1,
+        running=0,
+        waiting=0,
+        ended=1,
+        teleports=0,
+        collisions=0,
+    )
+    root = ET.Element("tripinfos")
+    ET.SubElement(root, "tripinfo", {"id": "0", "arrival": "-1"})
+    ET.ElementTree(root).write(tripinfo_file)
+
+    with pytest.raises(RuntimeError, match="arrival=-1"):
+        validate_completed_run(summary_file, tripinfo_file)

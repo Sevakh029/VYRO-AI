@@ -84,3 +84,20 @@ to v1.0 is not yet complete.
   SUMO remain planned.
 - **Preemption integration:** preemption coordination exists as a Python helper,
   but its TraCI and MQTT operating behavior is not yet validated.
+
+## December 4 M1 integration
+
+The M1 live path is: SUMO and the P1 bridge publish `VehicleState`,
+`IntersectionState`, and `MetricsSnapshot`; FastAPI/P3 ingests and logs
+messages and WebSocket state; P2 estimates queues and decides phases; P3
+publishes a batch of `SignalCommand` messages; P1 validates each phase,
+applies it through TraCI, and publishes `ControllerAck` acknowledgements.
+
+The Docker Compose stack owns Mosquitto, FastAPI, and the dashboard. Broker
+loss is handled by the bridge's fixed-time fallback; acknowledgement loss is
+logged as timeout and never reported as an applied command.
+
+The headless P2/P1 experiment path uses libsumo and the pure controller
+library directly. It does not consume MQTT or publish live state. Every
+experiment record stores the git revision, policy, scenario, seed, network,
+signals configuration, routes, UTC creation time, and metrics CSV.

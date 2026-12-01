@@ -3,7 +3,7 @@ services:
     image: eclipse-mosquitto:2.0.22
     container_name: vyro-mosquitto
     ports:
-      - "127.0.0.1:1883:1883"
+      - "127.0.0.1:1884:1883"
     volumes:
       - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/entrypoint.sh:/mosquitto/config/entrypoint.sh:ro
@@ -36,6 +36,7 @@ services:
       MQTT_USERNAME: ${MQTT_USERNAME:?Set MQTT_USERNAME in .env}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?Set MQTT_PASSWORD in .env}
       VYRO_SQLITE_DB_PATH: /app/data/vyro_messages.db
+      VYRO_CONTROLLED_SIGNAL_IDS: ${VYRO_CONTROLLED_SIGNAL_IDS:-11144080253,11144080256,11144080257,11282037248,12133698754,12133698755,12133698756,12133698757,3835488429}
     volumes:
       - backend-data:/app/data
     depends_on:
@@ -52,6 +53,18 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    container_name: vyro-dashboard
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

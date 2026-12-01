@@ -125,6 +125,9 @@ async def scenario(request: ScenarioRequest) -> dict[str, object]:
     elif request.action == "reset":
         status = "stopped"
         orchestrator.stop()
+        traffic_state.reset()
+        acknowledgement_bus.close()
+        request.policy = "fixed"
     elif request.action == "stop":
         orchestrator.stop()
     traffic_state.set_scenario(request.name, status, request.policy)

@@ -37,6 +37,6 @@ python -m ruff check controller/src controller/tests
 
 ## Seeds
 
-`TUNING_SEEDS` is reserved for algorithm calibration. `TEST_SEEDS` is reserved for tests and
-must not be used for tuning. Test seeds are not active until explicitly requested.
+`TUNING_SEEDS` (`100–109`) are the MVP tuning and evaluation seeds.
+`HELD_OUT_SEEDS` (`1000–1019`) are reserved for the final post-MVP experiment.
 

@@ -17,7 +17,7 @@ from vyro_controller.safety import (
     validate_action,
     yellow_all_red,
 )
-from vyro_controller.seeds import HELD_OUT_SEEDS, TEST_SEEDS, TUNING_SEEDS
+from vyro_controller.seeds import HELD_OUT_SEEDS, TUNING_SEEDS
 from vyro_controller.state import Action, SystemState
 from vyro_controller.types import Action as ConfigAction
 from vyro_controller.types import (
@@ -48,7 +48,6 @@ __all__ = [
     "SystemState",
     "SafetyDecision",
     "SignalSafety",
-    "TEST_SEEDS",
     "TUNING_SEEDS",
     "HELD_OUT_SEEDS",
     "WebsterPlan",

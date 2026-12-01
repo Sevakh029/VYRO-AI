@@ -13,7 +13,8 @@ def test_compose_declares_mosquitto_and_backend() -> None:
     assert "condition: service_healthy" in compose
     assert "MQTT_HOST: mosquitto" in compose
     assert "127.0.0.1:8000:8000" in compose
-    assert "127.0.0.1:1883:1883" in compose
+    assert "127.0.0.1:1884:1883" in compose
+    assert "dashboard:" in compose
 
 
 def test_compose_mosquitto_healthcheck_requires_auth() -> None:

@@ -1,12 +1,11 @@
-import csv
 from pathlib import Path
 
 import pytest
 
-from sim.tripinfo_to_metrics import summarize_tripinfo, write_metrics_csv
+from sim.tripinfo_to_metrics import summarize_tripinfo
 
 
-def test_tripinfo_summary_averages_completed_trips_and_counts_arrivals(
+def test_tripinfo_summary_rejects_unfinished_trips(
     tmp_path: Path,
 ) -> None:
     tripinfo_file = tmp_path / "tripinfo.xml"
@@ -22,25 +21,8 @@ def test_tripinfo_summary_averages_completed_trips_and_counts_arrivals(
         encoding="utf-8",
     )
 
-    output_file = tmp_path / "results" / "metrics.csv"
-    metrics = write_metrics_csv(tripinfo_file, output_file)
-
-    assert metrics == {
-        "waiting": 4.0,
-        "timeLoss": 6.0,
-        "duration": 15.0,
-        "arrived": 2,
-    }
-    with output_file.open(encoding="utf-8", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    assert rows == [
-        {
-            "waiting": "4.0",
-            "timeLoss": "6.0",
-            "duration": "15.0",
-            "arrived": "2",
-        }
-    ]
+    with pytest.raises(ValueError, match="unfinished"):
+        summarize_tripinfo(tripinfo_file)
 
 
 def test_tripinfo_summary_rejects_missing_metric_fields(tmp_path: Path) -> None:
@@ -55,19 +37,15 @@ def test_tripinfo_summary_rejects_missing_metric_fields(tmp_path: Path) -> None:
         summarize_tripinfo(tripinfo_file)
 
 
-def test_tripinfo_summary_leaves_means_empty_when_no_trip_arrived(
+def test_tripinfo_summary_rejects_arrival_minus_one(
     tmp_path: Path,
 ) -> None:
     tripinfo_file = tmp_path / "tripinfo.xml"
     tripinfo_file.write_text(
         '<tripinfos><tripinfo id="unfinished" waitingTime="2" '
-        'timeLoss="4" duration="10"/></tripinfos>',
+        'timeLoss="4" duration="10" arrival="-1"/></tripinfos>',
         encoding="utf-8",
     )
 
-    assert summarize_tripinfo(tripinfo_file) == {
-        "waiting": None,
-        "timeLoss": None,
-        "duration": None,
-        "arrived": 0,
-    }
+    with pytest.raises(ValueError, match="arrival"):
+        summarize_tripinfo(tripinfo_file)

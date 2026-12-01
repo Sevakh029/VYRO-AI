@@ -1,0 +1,287 @@
+"""Run the VYRO controller against SUMO libsumo without MQTT or TraCI."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, TypedDict
+
+from vyro_controller.decide import decide
+from vyro_controller.state import SystemState
+from vyro_controller.sumo_config import adapt_sumo_signal_records
+
+try:
+    from .tripinfo_to_metrics import summarize_tripinfo
+except ImportError:
+    from tripinfo_to_metrics import summarize_tripinfo
+
+
+class HeadlessMetrics(TypedDict):
+    waiting: float
+    timeLoss: float
+    duration: float
+    arrived: int
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _validate_completion(summary_file: Path, tripinfo_file: Path) -> dict[str, int]:
+    import xml.etree.ElementTree as ET
+
+    summary = ET.parse(summary_file).getroot()
+    if not len(summary):
+        raise RuntimeError("SUMO summary contains no simulation steps")
+    final_step = summary[-1]
+    required = ("loaded", "inserted", "running", "waiting", "ended", "teleports", "collisions")
+    missing = [key for key in required if key not in final_step.attrib]
+    if missing:
+        raise RuntimeError("SUMO summary is missing fields: " + ", ".join(missing))
+    values = {key: int(final_step.attrib[key]) for key in required}
+    if (
+        values["loaded"] != values["inserted"]
+        or values["running"]
+        or values["waiting"]
+        or values["ended"] != values["loaded"]
+    ):
+        raise RuntimeError(f"SUMO run ended with unfinished trips: {values}")
+    if values["teleports"] or values["collisions"]:
+        raise RuntimeError(f"SUMO run had teleports or collisions: {values}")
+    tripinfos = ET.parse(tripinfo_file).getroot().findall("tripinfo")
+    if len(tripinfos) != values["loaded"]:
+        raise RuntimeError(
+            "tripinfo count does not match loaded trips: "
+            f"{len(tripinfos)} != {values['loaded']}"
+        )
+    return values
+
+
+def _load_module() -> Any:
+    try:
+        import libsumo as simulation
+
+        return simulation
+    except ImportError as exc:
+        raise RuntimeError(
+            "libsumo is required for the headless runner; install SUMO with "
+            "Python bindings and set SUMO_HOME"
+        ) from exc
+
+
+def run_headless(
+    *,
+    network_file: Path,
+    routes_file: Path,
+    signals_file: Path,
+    policy: str,
+    seed: int,
+    end_s: int = 300,
+    additional_files: Path | None = None,
+    evidence_dir: Path | None = None,
+) -> HeadlessMetrics:
+    if policy not in {"fixed", "vyro"}:
+        raise ValueError("policy must be fixed or vyro")
+    if not network_file.is_file():
+        raise FileNotFoundError(network_file)
+    if not routes_file.is_file():
+        raise FileNotFoundError(routes_file)
+    if additional_files is None:
+        candidate = signals_file.resolve().parent / "plans" / "yerevan_v0_webster.add.xml"
+        if candidate.is_file():
+            additional_files = candidate
+    if additional_files is not None and not additional_files.is_file():
+        raise FileNotFoundError(additional_files)
+
+    simulation = _load_module()
+    temporary_directory = (
+        tempfile.TemporaryDirectory(prefix="vyro-libsumo-")
+        if evidence_dir is None
+        else None
+    )
+    directory = (
+        Path(temporary_directory.name)
+        if temporary_directory is not None
+        else evidence_dir
+    )
+    assert directory is not None
+    directory.mkdir(parents=True, exist_ok=True)
+    tripinfo_file = directory / "tripinfo.xml"
+    summary_file = directory / "summary.xml"
+    completion_file = directory / "completion.json"
+    if evidence_dir is not None and any(
+        path.exists() for path in (tripinfo_file, summary_file, completion_file)
+    ):
+        raise FileExistsError(f"Refusing to overwrite simulation evidence in {directory}")
+    version = simulation.getVersion()
+    try:
+        simulation_options = [
+            "--net-file",
+            str(network_file),
+            "--route-files",
+            str(routes_file),
+            "--seed",
+            str(seed),
+            "--end",
+            str(end_s),
+            "--no-step-log",
+            "true",
+            "--duration-log.statistics",
+            "--tripinfo-output",
+            str(tripinfo_file),
+            "--tripinfo-output.write-unfinished",
+            "true",
+            "--summary-output",
+            str(summary_file),
+        ]
+        if additional_files is not None:
+            simulation_options.extend([
+                "--additional-files",
+                str(additional_files),
+            ])
+        simulation.load(simulation_options)
+        try:
+            document = json.loads(signals_file.read_text(encoding="utf-8"))
+            config = adapt_sumo_signal_records(document)[0]
+            for record in document:
+                signal_id = record["signal_id"]
+                detector_ids = {
+                    detector_id
+                    for phase in config[signal_id].phases
+                    for detector_id in phase.detector_ids
+                }
+                for lane in detector_ids:
+                    if lane not in simulation.lane.getIDList():
+                        raise ValueError(f"lane {lane} is not present in the SUMO network")
+
+            for _step in range(end_s):
+                if policy == "vyro":
+                    for record in document:
+                        signal_id = record["signal_id"]
+                        if signal_id not in simulation.trafficlight.getIDList():
+                            continue
+                        current = int(simulation.trafficlight.getPhase(signal_id))
+                        duration = float(
+                            simulation.trafficlight.getPhaseDuration(signal_id)
+                        )
+                        next_switch = float(
+                            simulation.trafficlight.getNextSwitch(signal_id)
+                        )
+                        elapsed_in_phase = (
+                            duration
+                            - max(
+                                next_switch - simulation.simulation.getTime(),
+                                0.0,
+                            )
+                            if next_switch > 0
+                            else 0.0
+                        )
+                        detector_ids = {
+                            detector_id
+                            for phase in config[signal_id].phases
+                            for detector_id in phase.detector_ids
+                        }
+                        counts = {
+                            lane: int(
+                                simulation.lane.getLastStepHaltingNumber(lane)
+                            )
+                            for lane in detector_ids
+                        }
+                        state = SystemState(
+                            intersection_id=signal_id,
+                            phase_id=current,
+                            time_in_phase_s=max(elapsed_in_phase, 0.0),
+                            detector_counts=counts,
+                            timestamp=datetime.now(UTC),
+                        )
+                        for action in decide(state, config):
+                            if action.phase != current:
+                                simulation.trafficlight.setPhase(signal_id, action.phase)
+                            simulation.trafficlight.setPhaseDuration(
+                                signal_id, action.hold_s
+                            )
+                simulation.simulationStep()
+        finally:
+            simulation.close()
+
+        metrics = summarize_tripinfo(tripinfo_file)
+        completion = _validate_completion(summary_file, tripinfo_file)
+        if evidence_dir is not None:
+            completion_file.write_text(
+                json.dumps(
+                    {
+                        "libsumo_version": version,
+                        "summary": completion,
+                        "tripinfo_sha256": _sha256_file(tripinfo_file),
+                        "summary_sha256": _sha256_file(summary_file),
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+    finally:
+        if temporary_directory is not None:
+            temporary_directory.cleanup()
+    if metrics["arrived"] == 0:
+        raise RuntimeError(f"SUMO produced no completed trips for seed {seed}")
+    waiting = metrics["waiting"]
+    time_loss = metrics["timeLoss"]
+    duration = metrics["duration"]
+    if waiting is None or time_loss is None or duration is None:
+        raise RuntimeError(f"SUMO trip metrics are incomplete for seed {seed}")
+    if metrics["arrived"] != completion["loaded"]:
+        raise RuntimeError(
+            "SUMO arrived-trip count does not match loaded trips: "
+            f"{metrics['arrived']} != {completion['loaded']}"
+        )
+    return {
+        "waiting": waiting,
+        "timeLoss": time_loss,
+        "duration": duration,
+        "arrived": metrics["arrived"],
+    }
+
+
+def write_metrics(
+    output_file: Path,
+    metrics: HeadlessMetrics,
+) -> None:
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    fields = ("waiting", "timeLoss", "duration", "arrived")
+    with output_file.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(fields)
+        writer.writerow([metrics[field] for field in fields])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--network", type=Path, required=True)
+    parser.add_argument("--routes", type=Path, required=True)
+    parser.add_argument("--signals", type=Path, default=Path("sim/signals.json"))
+    parser.add_argument("--additional-files", type=Path)
+    parser.add_argument("--policy", choices=("fixed", "vyro"), required=True)
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--end", type=int, default=300)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    metrics = run_headless(
+        network_file=args.network,
+        routes_file=args.routes,
+        signals_file=args.signals,
+        policy=args.policy,
+        seed=args.seed,
+        end_s=args.end,
+        additional_files=args.additional_files,
+    )
+    write_metrics(args.output, metrics)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from threading import Lock
+from time import monotonic
 
 from pydantic import ValidationError
 
@@ -107,7 +108,19 @@ class MQTTMessageHandler:
             isinstance(message, ControllerAck)
             and self.acknowledgement_handler is not None
         ):
-            self.acknowledgement_handler.receive(topic, payload)
+            ack_started = monotonic()
+            logger.info(
+                "mqtt_ack_handler started command_id=%s signal_id=%s",
+                message.command_id,
+                message.signal_id,
+            )
+            accepted = self.acknowledgement_handler.receive(topic, payload)
+            logger.info(
+                "mqtt_ack_handler finished command_id=%s accepted=%s elapsed_ms=%.3f",
+                message.command_id,
+                accepted,
+                (monotonic() - ack_started) * 1000,
+            )
 
         message_data = message.model_dump(mode="json", by_alias=True)
         if self.traffic_state is not None:
