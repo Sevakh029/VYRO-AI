@@ -66,3 +66,42 @@ def test_vehicle_validation_accepts_only_yerevan_network_bounds() -> None:
 
     assert validate_vehicle_state(inside)
     assert not validate_vehicle_state(outside)
+
+
+def test_vehicle_edge_observation_must_match_network_geometry() -> None:
+    timestamp = datetime(2026, 11, 23, tzinfo=UTC)
+    on_edge = VehicleState.model_construct(
+        vehicle_id="vehicle-on-edge",
+        latitude=40.202426954240316,
+        longitude=44.49392047037026,
+        speed_mps=10,
+        heading_deg=0,
+        timestamp=timestamp,
+        edge_id="-1123828976#0",
+    )
+    off_edge_inside_bounds = VehicleState.model_construct(
+        vehicle_id="vehicle-off-edge",
+        latitude=40.2,
+        longitude=44.49,
+        speed_mps=10,
+        heading_deg=0,
+        timestamp=timestamp,
+        edge_id="-1123828976#0",
+    )
+
+    assert validate_vehicle_state(on_edge)
+    assert not validate_vehicle_state(off_edge_inside_bounds)
+
+
+def test_vehicle_validation_rejects_unknown_network_edge_id() -> None:
+    state = VehicleState.model_construct(
+        vehicle_id="vehicle-unknown-edge",
+        latitude=40.205,
+        longitude=44.495,
+        speed_mps=10,
+        heading_deg=0,
+        timestamp=datetime(2026, 11, 23, tzinfo=UTC),
+        edge_id="not-a-network-edge",
+    )
+
+    assert not validate_vehicle_state(state)

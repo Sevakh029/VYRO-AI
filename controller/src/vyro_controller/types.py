@@ -42,6 +42,7 @@ class PhaseConfig:
     detector_ids: tuple[str, ...] = ()
     weight: float = 1.0
     allowed_next: tuple[int, ...] | None = None
+    kind: str = "green"
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,7 @@ def parse_signals_config(raw: Mapping[str, Any]) -> dict[str, SignalConfig]:
                     detector_ids=detector_ids,
                     weight=_number(phase_raw.get("weight", 1), "weight", positive=True),
                     allowed_next=allowed_next,
+                    kind=str(phase_raw.get("kind", "green")),
                 )
             )
 

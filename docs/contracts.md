@@ -94,3 +94,9 @@ The backend accepts legacy `intersection_id`, `phase_id`, and `timestamp`
 fields for compatibility. Publishers and WebSocket payloads emit the canonical
 `signal_id`, `phase`, and `ts_utc` names. The shared advisory topic
 `vyro/v1/vehicle/advisory` is used for all vehicle advisories.
+
+`VehicleState.edge_id` is an optional additive observation containing the SUMO
+road-edge identifier for the vehicle's current road. Internal junction edges
+may omit it. When present, the backend validates that the identifier exists in
+the selected network geometry and that the observed position is within 35 m of
+that edge.

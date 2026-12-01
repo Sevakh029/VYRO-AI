@@ -86,9 +86,9 @@ python sim\tripinfo_to_metrics.py sim\output\normal_seed100.tripinfo.xml `
 ```
 
 The CSV columns are `waiting`, `timeLoss`, `duration`, and `arrived`. The first
-three are means over trips with an `arrival` attribute; `arrived` is their
-count. Unfinished trips are excluded from the means; means are blank if no
-trips arrived.
+three are means over all trips in a complete run; `arrived` is their count.
+Metric generation rejects missing or negative arrivals rather than averaging a
+partial run.
 
 Load the additional file in SUMO with:
 
@@ -113,7 +113,9 @@ The bridge publishes observed vehicle positions, speed, and heading to
 signal to `vyro/v1/intersection/state` on each simulation step. Intersection
 states include the active phase, elapsed phase time, and per-approach
 `detector_counts` summed from the configured incoming lanes' last-step vehicle
-counts. The schema's UTC field is named `timestamp`. Vehicle positions are
+counts. Vehicle states carry the optional current `edge_id` for network-aware
+position validation and dashboard edge-speed observations; internal junction
+edges omit it. The schema's UTC field is named `timestamp`. Vehicle positions are
 converted from SUMO x/y coordinates through the network's declared projection
 with `sumolib.Net.convertXY2LonLat`. That conversion applies the network's
 `netOffset`, so pass TraCI's network-local x/y directly without adjusting the
@@ -136,10 +138,11 @@ python sim\sumo_mqtt_bridge.py `
 ```
 
 The bridge subscribes to `vyro/v1/controller/command` and validates each
-`signal_id`/`phase` pair against `sim/signals.json` before calling TraCI
-`setPhase`. Invalid or unknown signals publish an acknowledgement with
-`applied=false` and never call TraCI. Use `--signals path\to\signals.json` to
-override the default configuration.
+`signal_id`/`phase` against the exported program and its configured clearance
+sequence before calling TraCI `setPhase`/`setPhaseDuration`. Commands that skip
+yellow/all-red clearance or request unknown phases publish an acknowledgement
+with `applied=false` and do not change the phase. Use
+`--signals path\to\signals.json` to override the default configuration.
 
 ## Seeded 15-minute demand run
 

@@ -75,6 +75,8 @@ class PressureController:
 
         scored: list[tuple[float, int]] = []
         for phase_config in signal.phases:
+            if phase_config.kind != "green":
+                continue
             pressure = weighted_queue_pressure(
                 counts,
                 None,

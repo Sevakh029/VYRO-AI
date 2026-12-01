@@ -210,6 +210,40 @@ def test_logger_rejects_naive_received_at(tmp_path) -> None:
     logger.close()
 
 
+def test_acknowledgement_status_uses_event_timestamp(tmp_path) -> None:
+    database = tmp_path / "statuses.db"
+    logger = SQLiteMessageLogger(database)
+    status = {
+        "command_id": "command-1",
+        "status": "timeout",
+        "timestamp": UTC_TIMESTAMP.isoformat(),
+    }
+
+    logger.log_acknowledgement_status(status)
+    logger.close()
+
+    with sqlite3.connect(database) as connection:
+        timestamp, payload = connection.execute(
+            "SELECT timestamp, payload FROM acknowledgement_statuses"
+        ).fetchone()
+    assert timestamp == UTC_TIMESTAMP.isoformat()
+    assert json.loads(payload)["timestamp"] == UTC_TIMESTAMP.isoformat()
+
+
+def test_logger_rejects_naive_acknowledgement_status_timestamp(tmp_path) -> None:
+    logger = SQLiteMessageLogger(tmp_path / "naive-status.db")
+    status = {
+        "command_id": "command-1",
+        "status": "timeout",
+        "timestamp": "2026-11-22T16:30:00",
+    }
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        logger.log_acknowledgement_status(status)
+
+    logger.close()
+
+
 def test_logger_migrates_preexisting_message_table(tmp_path) -> None:
     database = tmp_path / "previous-schema.db"
     with sqlite3.connect(database) as connection:

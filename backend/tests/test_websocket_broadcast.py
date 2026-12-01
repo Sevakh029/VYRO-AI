@@ -44,6 +44,7 @@ def test_valid_message_reaches_multiple_websocket_clients(tmp_path, monkeypatch)
                 **message,
                 "schema_version": "0.2",
                 "vehicle_type": "unknown",
+                "edge_id": None,
                 "topic": VEHICLE_TOPIC,
             }
             assert first.receive_json() == expected_broadcast
@@ -99,6 +100,7 @@ def test_invalid_message_is_not_broadcast_or_stored(tmp_path, monkeypatch) -> No
                 **valid,
                 "schema_version": "0.2",
                 "vehicle_type": "unknown",
+                "edge_id": None,
                 "topic": VEHICLE_TOPIC,
             }
 

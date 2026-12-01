@@ -45,6 +45,7 @@ function App() {
         <div className="dashboard-grid">
           <MapArea
             vehicles={vehicleList}
+            vehicleItems={Object.values(store.vehicles)}
             intersectionsById={store.intersections}
             useMockSignals={
               import.meta.env.VITE_USE_MOCK_SIGNALS === 'true' &&

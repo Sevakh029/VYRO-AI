@@ -159,9 +159,10 @@ class SQLiteMessageLogger:
         *,
         valid: bool = False,
         error: str | None = None,
+        timestamp: datetime | None = None,
     ) -> int:
         self.initialize()
-        timestamp = self._received_at()
+        timestamp = timestamp or self._received_at()
         if timestamp.tzinfo is None or timestamp.utcoffset() is None:
             raise ValueError("received_at must be timezone-aware")
         received_at = timestamp.astimezone(UTC).isoformat()
@@ -186,26 +187,31 @@ class SQLiteMessageLogger:
                 )
                 if cursor.lastrowid is None:
                     raise RuntimeError("SQLite did not return an ID for the inserted message")
-                connection.execute(
-                    """
-                    DELETE FROM received_messages
-                    WHERE id NOT IN (
-                        SELECT id FROM received_messages
-                        ORDER BY id DESC
-                        LIMIT ?
+                if cursor.lastrowid > max(1, self.retention_limit):
+                    connection.execute(
+                        """
+                        DELETE FROM received_messages
+                        WHERE id NOT IN (
+                            SELECT id FROM received_messages
+                            ORDER BY id DESC
+                            LIMIT ?
+                        )
+                        """,
+                        (max(1, self.retention_limit),),
                     )
-                    """,
-                    (max(1, self.retention_limit),),
-                )
                 return cursor.lastrowid
         except sqlite3.Error as exc:
             self.last_error = str(exc)
             logger.exception("Failed to persist MQTT message from topic %s", topic)
             raise
 
-    def log_command(self, command: SignalCommand) -> int:
+    def log_command(
+        self,
+        command: SignalCommand,
+        published_at: datetime | None = None,
+    ) -> int:
         self.initialize()
-        published_at = datetime.now(UTC)
+        published_at = published_at or datetime.now(UTC)
         payload = command.model_dump_json(by_alias=True).encode("utf-8")
         try:
             with sqlite3.connect(self.database_path) as connection:
@@ -242,9 +248,13 @@ class SQLiteMessageLogger:
             logger.exception("Failed to persist published command %s", command.command_id)
             raise
 
-    def log_acknowledgement(self, ack: ControllerAck) -> int:
+    def log_acknowledgement(
+        self,
+        ack: ControllerAck,
+        received_at: datetime | None = None,
+    ) -> int:
         self.initialize()
-        received_at = datetime.now(UTC)
+        received_at = received_at or datetime.now(UTC)
         payload = ack.model_dump_json(by_alias=True).encode("utf-8")
         try:
             with sqlite3.connect(self.database_path) as connection:
@@ -313,6 +323,15 @@ class SQLiteMessageLogger:
 
     def log_acknowledgement_status(self, status: dict[str, object]) -> int:
         self.initialize()
+        timestamp_value = status.get("timestamp")
+        timestamp = (
+            datetime.fromisoformat(str(timestamp_value))
+            if timestamp_value is not None
+            else datetime.now(UTC)
+        )
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise ValueError("acknowledgement status timestamp must be timezone-aware")
+        timestamp = timestamp.astimezone(UTC)
         ack = status.get("ack")
         command_id = (
             str(status.get("command_id"))
@@ -337,7 +356,7 @@ class SQLiteMessageLogger:
                         str(status["status"]),
                         str(status.get("reason", "")),
                         json.dumps(status),
-                        datetime.now(UTC).isoformat(),
+                        timestamp.isoformat(),
                     ),
                 )
                 if cursor.lastrowid is None:
@@ -351,7 +370,8 @@ class SQLiteMessageLogger:
     def log_command_async(self, command: SignalCommand) -> Future[int]:
         if self._closed:
             self._reopen()
-        future = self._executor.submit(self.log_command, command)
+        published_at = datetime.now(UTC)
+        future = self._executor.submit(self.log_command, command, published_at)
         future.add_done_callback(
             lambda completed: self._report_async_failure(
                 "vyro/v1/controller/command",
@@ -363,7 +383,8 @@ class SQLiteMessageLogger:
     def log_acknowledgement_async(self, ack: ControllerAck) -> Future[int]:
         if self._closed:
             self._reopen()
-        future = self._executor.submit(self.log_acknowledgement, ack)
+        received_at = datetime.now(UTC)
+        future = self._executor.submit(self.log_acknowledgement, ack, received_at)
         future.add_done_callback(
             lambda completed: self._report_async_failure(
                 "vyro/v1/controller/ack",
@@ -390,7 +411,14 @@ class SQLiteMessageLogger:
     ) -> Future[int]:
         if self._closed:
             self._reopen()
-        future = self._executor.submit(self.log_acknowledgement_status, status)
+        timestamped_status = {
+            **status,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        future = self._executor.submit(
+            self.log_acknowledgement_status,
+            timestamped_status,
+        )
         future.add_done_callback(
             lambda completed: self._report_async_failure(
                 "vyro/v1/controller/ack",
@@ -409,10 +437,17 @@ class SQLiteMessageLogger:
     ) -> Future[int]:
         if self._closed:
             self._reopen()
+        received_at = self._received_at()
 
         def persist() -> int:
             try:
-                return self.log_message(topic, payload, valid=valid, error=error)
+                return self.log_message(
+                    topic,
+                    payload,
+                    valid=valid,
+                    error=error,
+                    timestamp=received_at,
+                )
             except sqlite3.Error as exc:
                 raise exc
 

@@ -26,6 +26,10 @@ from vyro_backend.schemas import (
     VehicleState,
 )
 from vyro_backend.timestamps import utc_now
+from vyro_controller.safety import SignalSafety, validate_action
+from vyro_controller.state import Action as StateAction
+from vyro_controller.state import SystemState
+from vyro_controller.sumo_config import adapt_sumo_signal_records
 
 VEHICLE_STATE_TOPIC = "vyro/v1/vehicle/state"
 INTERSECTION_STATE_TOPIC = "vyro/v1/intersection/state"
@@ -36,7 +40,11 @@ METRICS_TOPIC = "vyro/v1/metrics/snapshot"
 
 def _load_signals_config(
     signals_file: Path,
-) -> tuple[dict[str, tuple[int, ...]], dict[str, dict[str, tuple[str, ...]]]]:
+) -> tuple[
+    dict[str, tuple[int, ...]],
+    dict[str, dict[str, tuple[str, ...]]],
+    dict[str, SignalSafety],
+]:
     if not signals_file.is_file():
         raise FileNotFoundError(f"Signals configuration does not exist: {signals_file}")
     data = json.loads(signals_file.read_text(encoding="utf-8"))
@@ -44,6 +52,19 @@ def _load_signals_config(
         data = data.get("signals")
     if not isinstance(data, list):
         raise ValueError("signals.json must contain a signal array")
+    safety_configs: dict[str, SignalSafety] = {}
+    if all(
+        isinstance(record, dict)
+        and isinstance(record.get("phases"), list)
+        and all(
+            isinstance(phase, dict)
+            and "state" in phase
+            and ("index" in phase or "phase" in phase)
+            for phase in record["phases"]
+        )
+        for record in data
+    ):
+        _, safety_configs = adapt_sumo_signal_records(data)
 
     signals: dict[str, tuple[int, ...]] = {}
     approach_lanes: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -52,13 +73,23 @@ def _load_signals_config(
             raise ValueError("each signals.json record must be a JSON object")
         signal_id = record.get("signal_id")
         valid_indices = record.get("valid_phase_indices")
+        phases = record.get("phases")
         if valid_indices is None:
-            phases = record.get("phases")
             valid_indices = (
-                [phase.get("phase") for phase in phases if isinstance(phase, dict)]
+                [
+                    phase.get("index", phase.get("phase"))
+                    for phase in phases
+                    if isinstance(phase, dict)
+                ]
                 if isinstance(phases, list)
                 else None
             )
+        if signal_id in safety_configs and isinstance(phases, list):
+            valid_indices = [
+                phase.get("index", phase.get("phase"))
+                for phase in phases
+                if isinstance(phase, dict)
+            ]
         if not isinstance(signal_id, str) or not signal_id:
             raise ValueError("each signal requires a non-empty signal_id")
         if not isinstance(valid_indices, list):
@@ -89,11 +120,11 @@ def _load_signals_config(
             approach_id: tuple(sorted(group))
             for approach_id, group in sorted(lane_groups.items())
         }
-    return signals, approach_lanes
+    return signals, approach_lanes, safety_configs
 
 
 def load_signals_config(signals_file: Path) -> dict[str, tuple[int, ...]]:
-    signals, _ = _load_signals_config(signals_file)
+    signals, _, _ = _load_signals_config(signals_file)
     return signals
 
 
@@ -133,9 +164,11 @@ class SumoMqttBridge:
         self._connection_error: str | None = None
         if signals_file is None:
             signals_file = Path(__file__).resolve().with_name("signals.json")
-        self.signals, self.signal_approach_lanes = _load_signals_config(
-            Path(signals_file)
-        )
+        (
+            self.signals,
+            self.signal_approach_lanes,
+            self.signal_safety_configs,
+        ) = _load_signals_config(Path(signals_file))
         self._traci: Any | None = None
         self._pending_commands: list[bytes] = []
         self._fixed_programs: dict[str, str] = {}
@@ -281,9 +314,35 @@ class SumoMqttBridge:
                 f"invalid phase index {command.phase} for signal {signal_id}",
                 timestamp,
             )
+        safety_config = self.signal_safety_configs.get(signal_id)
+        if safety_config is not None:
+            current_phase = int(traci.trafficlight.getPhase(signal_id))
+            time_in_phase = float(traci.trafficlight.getSpentDuration(signal_id))
+            state = SystemState(
+                intersection_id=signal_id,
+                phase_id=current_phase,
+                time_in_phase_s=time_in_phase,
+                detector_counts={},
+                timestamp=command.ts_utc,
+            )
+            action = StateAction(
+                intersection_id=signal_id,
+                phase_id=command.phase,
+                reason=command.reason,
+                timestamp=command.ts_utc,
+                hold_s=command.hold_s,
+            )
+            decision = validate_action(action, state, safety_config)
+            if not decision.accepted:
+                return self._publish_rejection(
+                    command,
+                    decision.reason,
+                    timestamp,
+                )
 
         if traci.trafficlight.getPhase(signal_id) != command.phase:
             traci.trafficlight.setPhase(signal_id, command.phase)
+        traci.trafficlight.setPhaseDuration(signal_id, command.hold_s)
         self._last_valid_command_at[signal_id] = self._clock()
         self._commanded_signals.add(signal_id)
         return self._publish_ack(
@@ -355,6 +414,7 @@ class SumoMqttBridge:
             latitude, longitude = self.projection.position_to_latlon(x, y)
             speed = float(traci.vehicle.getSpeed(vehicle_id))
             heading = float(traci.vehicle.getAngle(vehicle_id))
+            edge_id = str(traci.vehicle.getRoadID(vehicle_id))
             state = VehicleState(
                 vehicle_id=vehicle_id,
                 latitude=latitude,
@@ -363,6 +423,7 @@ class SumoMqttBridge:
                 heading_deg=heading % 360.0,
                 timestamp=current_timestamp,
                 vehicle_type=self.vehicle_type,
+                edge_id=edge_id if edge_id and not edge_id.startswith(":") else None,
             )
             result = self.client.publish(
                 VEHICLE_STATE_TOPIC,
@@ -611,7 +672,8 @@ def main() -> None:
             for signal_id in reverted_signals:
                 print(
                     f"No valid command for {args.command_timeout:g}s; "
-                    f"signal {signal_id} returned to fixed-time program",
+                    f"signal {signal_id} returned to fixed-time program "
+                    f"fallback_utc={utc_now().isoformat()}",
                     flush=True,
                 )
             bridge.publish_positions(traci)

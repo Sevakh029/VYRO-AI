@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,6 +58,10 @@ class FakeVehicleAPI:
         del vehicle_id
         return 90.0
 
+    def getRoadID(self, vehicle_id: str) -> str:
+        del vehicle_id
+        return "edge-1"
+
 
 class FakeTraCI:
     vehicle = FakeVehicleAPI()
@@ -95,6 +100,7 @@ class FakeTrafficLightAPI:
     def __init__(self) -> None:
         self.phase = 0
         self.calls: list[tuple[str, int]] = []
+        self.duration_calls: list[tuple[str, float]] = []
         self.program = "fixed-time"
         self.program_calls: list[tuple[str, str]] = []
 
@@ -102,9 +108,16 @@ class FakeTrafficLightAPI:
         del signal_id
         return self.phase
 
+    def getSpentDuration(self, signal_id: str) -> float:
+        del signal_id
+        return 90.0
+
     def setPhase(self, signal_id: str, phase_id: int) -> None:
         self.calls.append((signal_id, phase_id))
         self.phase = phase_id
+
+    def setPhaseDuration(self, signal_id: str, duration: float) -> None:
+        self.duration_calls.append((signal_id, duration))
 
     def getProgram(self, signal_id: str) -> str:
         del signal_id
@@ -118,6 +131,20 @@ class FakeTrafficLightAPI:
 class FakePhaseTraCI:
     def __init__(self) -> None:
         self.trafficlight = FakeTrafficLightAPI()
+
+
+def test_bridge_publishes_edge_id_with_vehicle_state() -> None:
+        client = FakeMQTTClient()
+        bridge = SumoMqttBridge(
+            NetworkProjection(lambda x, y: (44.492, 40.206)),
+            client,  # type: ignore[arg-type]
+        )
+        bridge.connected = True
+
+        bridge.publish_positions(FakeTraCI())
+
+        state = VehicleState.model_validate_json(client.published[0][1])
+        assert state.edge_id == "edge-1"
 
 
 class FakeIntersectionTraCI:
@@ -214,7 +241,7 @@ def test_bridge_loads_default_signals_configuration() -> None:
         FakeMQTTClient(),  # type: ignore[arg-type]
     )
 
-    assert bridge.signals["11144080253"] == (0,)
+    assert bridge.signals["11144080253"] == (0, 1, 2)
 
 
 def test_bridge_reports_missing_signals_configuration(tmp_path: Path) -> None:
@@ -424,6 +451,54 @@ def test_bridge_applies_valid_phase(tmp_path: Path) -> None:
 
     assert result["applied"] is True
     assert traci.trafficlight.calls == [("signal-1", 1)]
+    assert traci.trafficlight.duration_calls == [("signal-1", 15.0)]
+
+
+def test_bridge_rejects_unsafe_direct_green_to_green_transition(
+    tmp_path: Path,
+) -> None:
+    signals_file = tmp_path / "signals.json"
+    signals_file.write_text(
+        json.dumps(
+            [
+                {
+                    "signal_id": "signal-1",
+                    "valid_phase_indices": [0, 3],
+                    "lanes": ["north_0", "east_0"],
+                    "phase_detectors": {"0": ["north"], "3": ["east"]},
+                    "phases": [
+                        {"index": 0, "state": "G", "duration_s": 30, "min_green_s": 5},
+                        {"index": 1, "state": "y", "duration_s": 2},
+                        {"index": 2, "state": "r", "duration_s": 1},
+                        {"index": 3, "state": "g", "duration_s": 30, "min_green_s": 5},
+                        {"index": 4, "state": "y", "duration_s": 2},
+                        {"index": 5, "state": "r", "duration_s": 1},
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)),
+        FakeMQTTClient(),  # type: ignore[arg-type]
+        signals_file=signals_file,
+    )
+    traci = FakePhaseTraCI()
+    command = SignalCommand(
+        command_id="unsafe-transition",
+        signal_id="signal-1",
+        phase=3,
+        hold_s=5,
+        reason="test",
+        ts_utc=datetime(2026, 11, 24, 12, tzinfo=UTC),
+    )
+
+    result = bridge.apply_phase_command(traci, command)
+
+    assert result["applied"] is False
+    assert "phase transition is not configured" in result["reason"]
+    assert traci.trafficlight.calls == []
 
 
 def test_bridge_does_not_restart_the_current_phase(tmp_path: Path) -> None:

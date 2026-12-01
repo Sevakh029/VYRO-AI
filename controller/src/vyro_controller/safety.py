@@ -16,6 +16,7 @@ class PhaseSafety:
     yellow_s: float
     all_red_s: float
     detector_ids: tuple[str, ...] = ()
+    allowed_next: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -71,8 +72,22 @@ def signal_safety_from_dict(raw: Mapping[str, object]) -> SignalSafety:
             if isinstance(detector_value, (list, tuple))
             else ()
         )
+        raw_allowed_next = item.get("allowed_next")
+        allowed_next = (
+            tuple(int(candidate) for candidate in raw_allowed_next)
+            if isinstance(raw_allowed_next, (list, tuple))
+            else None
+        )
         phases.append(
-            PhaseSafety(phase, kind, minimum, yellow, all_red, detector_ids)
+            PhaseSafety(
+                phase,
+                kind,
+                minimum,
+                yellow,
+                all_red,
+                detector_ids,
+                allowed_next,
+            )
         )
     if len({phase.phase for phase in phases}) != len(phases):
         raise ValueError(f"signal {signal_id} has duplicate phase indices")
@@ -97,6 +112,11 @@ def signal_safety_from_dict(raw: Mapping[str, object]) -> SignalSafety:
         or phases_by_id[yellow_phase].kind != "yellow"
         or all_red_phase not in phases_by_id
         or phases_by_id[all_red_phase].kind != "all_red"
+        or any(
+            candidate not in phases_by_id
+            for phase in phases
+            for candidate in (phase.allowed_next or ())
+        )
     ):
         raise ValueError(f"signal {signal_id} clearance phases are not configured")
     return SignalSafety(
@@ -126,6 +146,19 @@ def validate_action(
         if target.kind == "green" and state.time_in_phase_s > config.max_wait_s:
             return SafetyDecision(False, "maximum waiting constraint exceeded")
         return SafetyDecision(True, "hold current phase")
+    if current.allowed_next is not None:
+        if action.phase_id not in current.allowed_next:
+            return SafetyDecision(False, "phase transition is not configured")
+        required_duration = (
+            current.minimum_green_s
+            if current.kind == "green"
+            else current.yellow_s
+            if current.kind == "yellow"
+            else current.all_red_s
+        )
+        if state.time_in_phase_s < required_duration:
+            return SafetyDecision(False, "phase clearance duration not elapsed")
+        return SafetyDecision(True, "configured phase transition approved")
     if current.kind == "green" and state.time_in_phase_s < current.minimum_green_s:
         return SafetyDecision(False, "minimum green time has not elapsed")
     if target.kind == "yellow" and current.kind == "green":
@@ -174,6 +207,8 @@ def can_switch(
         return False
     if not min_green_met(time_in_phase_s, current.min_green_s):
         return False
+    if target_phase == current_phase:
+        return True
     if current.allowed_next is not None:
         return target_phase in current.allowed_next
     return True
@@ -211,8 +246,22 @@ def apply_safety(
     current_phase: int,
     time_in_phase_s: float,
 ) -> int:
-    """Return the requested phase only when all basic safety checks pass."""
+    """Return a safe target or its next configured clearance phase."""
     if not can_switch(signal, current_phase, requested_phase, time_in_phase_s):
+        current = next(
+            (phase for phase in signal.phases if phase.phase == current_phase),
+            None,
+        )
+        if current is None or current.allowed_next is None:
+            return current_phase
+        for transition_phase in current.allowed_next:
+            if can_switch(
+                signal,
+                current_phase,
+                transition_phase,
+                time_in_phase_s,
+            ):
+                return transition_phase
         return current_phase
     return requested_phase
 

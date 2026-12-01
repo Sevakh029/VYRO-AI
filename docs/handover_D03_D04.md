@@ -33,7 +33,9 @@ Remains unresolved:
   warnings and backlog;
 - Docker Desktop/WSL administrator setup remains blocked, so Compose startup and
   Docker M1 acceptance remain unexecuted;
-- no live Docker five-minute all-signal run or broker-kill run is claimed.
+- the real 60-second all-signal run passed, but the latest five-minute live run
+  failed its healthy-operation command reconciliation gate. Five commands were
+  missing acknowledgments/statuses in the preserved failure database.
 
 The downloadable evidence archive is a local session artifact, not committed to
 the repository. Attach it to the eventual GitHub review manually if desired.
@@ -44,51 +46,54 @@ remain in ignored `sim/output/`.
 ## Executive decision
 
 **D03 and D04 are not fully complete. Do not tag v0.2, push, merge, or declare
-M1 complete.** The 300-second local process integration demonstrated the
-all-signal path and fixed-time fallback, but:
+M1 complete.** Current verified work and blockers:
 
 1. Docker Compose model validation passes while Docker Desktop's Linux engine
    cannot start, so D04.08 and the Docker requirement in D04.13 are blocked.
-2. The live database has eight persisted commands without matching
-   acknowledgments; the backend log contains eight timeout warnings and 36
-   MQTT publication failures after broker loss.
-3. Timeout warnings are not persisted to the SQLite `acknowledgement_statuses`
-   table (zero rows). The logged timeout command IDs do not match persisted
-   `published_commands` rows.
-4. The real 1.5× heavy-demand run did not drain by 1,800 seconds.
-5. D03.09 lacks a Yerevan-network geofence; D03.12 road-speed colouring and
-   legend are absent. D03.10 and D03.11 remain only partially verified.
-6. No D03.13 issue IDs or complete D03.13 defect log were created. As a result,
-   the D04.03/.06/.07/.11 “fix bugs from D03.13 log” completion claims cannot
-   be mapped to an authoritative list.
-7. The plan calls seeds 100–102 tuning seeds, but repository policy reserves
-   them as `TEST_SEEDS`. They were used only as test/evaluation seeds; no
-   `HELD_OUT_SEEDS` (1000–1019) were used.
+2. The 60-second native-process live run published 333 healthy-interval
+   commands; 324 were applied and nine were in flight at broker shutdown.
+   Those nine later persisted as timeouts without fabricated acknowledgments;
+   36 post-loss publication failures were persisted and all nine signals
+   entered fixed-time fallback.
+3. The five-minute native-process run failed before broker shutdown when
+   commands remained unreconciled; no five-minute pass is claimed.
+4. The real 1.5× heavy-demand run did not drain by 1,800 seconds; its validator
+   now rejects unfinished trips but the network/routing defect remains open.
+5. Yerevan signals have one actual green phase each, so no genuine competing
+   phase optimization is evidenced.
+6. CI compatibility, D03.09–D03.12, experiment provenance, and SQLite event
+   timestamps have been remediated and tested; D03/D04 details are in the
+   status docs/register. No issue IDs were created.
+7. `TUNING_SEEDS=(1,2,3,4,5)`, `TEST_SEEDS=100–109`, and
+   `HELD_OUT_SEEDS=1000–1019`; no held-out seed was used.
 
 ## Verification commands actually run
 
 | Command | Result |
 |---|---|
-| `python -m pytest -q` | 215 passed, 1 skipped. Ran with SUMO installed and the live opt-in environment variable unset. |
+| `pytest -q` | 243 passed, 1 skipped. Live opt-in environment variable was unset. |
 | `python -m ruff check .` | Passed. |
 | `python -m pyright sim\headless_runner.py sim\build_comparison_csv.py sim\tripinfo_to_metrics.py` | 0 errors. A repository-wide pyright invocation still reports existing errors outside these focused files. |
 | `npm run lint` in `dashboard/` | Passed. |
-| `npm test -- --run` in `dashboard/` | 8 test files, 29 tests passed. |
+| `npm test -- --run` in `dashboard/` | 11 test files, 35 tests passed. |
 | `npm run build` in `dashboard/` | TypeScript check and Vite production build passed. |
 | `docker compose config --quiet` | Passed; this validates configuration only, not service startup. |
 | `docker compose up -d --build` | Failed because Docker Desktop Linux-engine API `/_ping` returned HTTP 500. |
 | `docker info --format '{{.ServerVersion}}'` | Failed with the Docker API response reproduced below. |
 | `python sim\run_demand_scenario.py --seed 100 --scenario heavy --output-dir sim\output\d03-heavy-seed100 --additional-files sim\plans\yerevan_v0_webster.add.xml` | Real SUMO ran to 1,800 s and failed drain validation; exact counts below. |
 
-The following is the effective M1 harness invocation reconstructed from the
-saved run parameters; the original shell invocation line was not retained:
+The current successful 60-second run and the failed five-minute attempt used
+these exact commands:
 
 ```powershell
-python scripts/run_m1_live.py --live-seconds 300 --broker-kill-after 240 --realtime-delay 1 --broker-port 1884
+python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-60s-20261201-f
+python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-60s-20261201-h
+python scripts/run_m1_live.py --live-seconds 300 --broker-kill-after 240 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-300s-20261201-g
 ```
 
 The harness used local Mosquitto, FastAPI, Vite, and SUMO processes rather than
-Docker. A separate 60-second run exercised the dashboard `/api` proxy.
+Docker. The first run passed; the second stopped during healthy-operation
+reconciliation and did not reach broker shutdown.
 
 The six 1,800-second experiment metadata files preserve inputs and parameters,
 but not the original terminal command transcript. A reproducible command
@@ -97,40 +102,113 @@ as verbatim command history.
 
 ## D04 experiment results and reproducibility
 
-All six CSVs are real tripinfo-derived SUMO/libsumo results. Each run recorded
-450 arrived trips and ended at 1,800 seconds. `waiting` and `timeLoss` are
-means per arrived trip.
+The current paired experiment set is
+`sim/output/r2-experiment-round3/`, regenerated with:
+
+```powershell
+python sim\experiment_runner.py --policy both --scenario normal --seeds 100 101 102 --end 1800 --routes "sim/output/d04_seed{seed}/normal_seed{seed}.rou.xml" --output sim\output\r2-experiment-round3
+```
+
+Each fixed/VYRO pair uses the same route file for its seed. All six genuine
+SUMO/libsumo runs completed at 1,800 seconds with 450 arrived trips, 0
+teleports and 0 collisions. `run.json` records Python 3.11.9, SUMO/libsumo
+1.28.0, Git revision `0b3d2b91ae0d2483131b7db0da2cef958a89d608`,
+`git_worktree_clean: false`, rerun commands, dependency versions, source
+SHA-256s, input hashes, tripinfo/summary hashes, and run-completion evidence.
+The libsumo runtime package version is now correctly recorded as `SUMO 1.28.0`.
+No held-out seeds were used.
+
+The CSV columns `waiting` and `timeLoss` are means per arrived trip:
 
 | Seed | Policy | Mean waiting (s) | Mean time loss (s) | Arrived |
 |---:|---|---:|---:|---:|
 | 100 | fixed | 13.2977778 | 32.3909778 | 450 |
-| 100 | VYRO | 13.9511111 | 32.7828000 | 450 |
+| 100 | VYRO | 8.3000000 | 24.8002222 | 450 |
 | 101 | fixed | 7.8977778 | 23.2686444 | 450 |
-| 101 | VYRO | 5.6177778 | 20.4801111 | 450 |
+| 101 | VYRO | 9.8155556 | 24.7759778 | 450 |
 | 102 | fixed | 6.3955556 | 23.7539333 | 450 |
-| 102 | VYRO | 7.0622222 | 24.0593111 | 450 |
+| 102 | VYRO | 4.8577778 | 19.7445778 | 450 |
 
-VYRO has lower waiting/time loss on seed 101 and higher values on seeds 100 and
-102; no uniform improvement is supported. Since each signal has only one
-configured valid green phase, these runs do not establish adaptive selection
-between competing green phases.
+VYRO has lower waiting/time loss on seeds 100 and 102 and higher waiting/time
+loss on seed 101; no uniform improvement is supported. Since each Yerevan
+signal has only one configured green phase, these runs do not establish
+adaptive selection between competing green phases.
 
-For repeated seed 100, both fixed CSVs have SHA-256
-`eef412ad1b2faa39d984eb1f87299f2233bb539d20d5df5d21bfffcbb68bd121`; both
-VYRO CSVs have SHA-256
-`533e64d38b432e9bac4210d9bca6a7e029441077a19bb4d233259d9adf5be2ef`.
-The generated route files differ bytewise because their generated comments
-contain different timestamps and output paths; only the metric CSV identity is
-claimed. The automated test named
-`test_repeated_fixed_seed_metrics_are_identical` uses a fake runner, so the
-real repeat is additional manual/runtime evidence.
+The six `metrics.csv` SHA-256 values, in table order, are:
 
-The `run.json` files record Git revision
-`2515b1bdfd3ed385bb11e5fddf05248402a367f4` and
-`git_worktree_clean: false`. Thus the recorded revision does not alone identify
-all source changes used in the run.
+- fixed 100: `eef412ad1b2faa39d984eb1f87299f2233bb539d20d5df5d21bfffcbb68bd121`
+- VYRO 100: `5b57cf57c04de334f2530ba41010aa864bf9fd7cbba5b3e3ff9617b0827761ca`
+- fixed 101: `e0b1840f24835ceb4715ab0f6b12775a8719ef5e83c0992e7f2261e31135c43d`
+- VYRO 101: `fa19a02de8f235cd2c12968662e374900384724d2e9d918e766b14b90ced75ff`
+- fixed 102: `f7b60bbfe1c80ddefc50fcba2a876b111eba2800198ed2b65ac80cb2aa854a3e`
+- VYRO 102: `f5c0c4a356bb3daa1d65393319eb41f3fae970335e60338b41d49bf1dda81732`
 
-## 300-second live M1 evidence
+Earlier experiment directories remain preserved as historical evidence. The
+automated repeated-seed test uses a fake runner; actual metric reproducibility
+was separately checked on real SUMO runs.
+
+## Current Round 2 live acceptance evidence
+
+### Successful 60-second run
+
+Exact command:
+
+```powershell
+python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-60s-20261201-f
+```
+
+Current final-code evidence directory:
+`sim/output/r2-live-60s-20261201-h/`. The `-f` directory is an earlier
+successful run retained as evidence.
+
+| Metric | Result |
+|---|---:|
+| Healthy commands published | 333 |
+| Applied acknowledgments/statuses before shutdown | 324 / 324 |
+| Rejected, timed out, or failed during healthy operation | 0 |
+| In flight at broker shutdown boundary | 9 |
+| In-flight commands terminally timed out after shutdown | 9 |
+| Post-shutdown publication failures persisted with IDs | 36 |
+| Signals with applied acknowledgment | 9 / 9 |
+| Signals with post-shutdown fixed-time fallback | 9 / 9 |
+| Commands without terminal status / null command IDs | 0 / 0 |
+| Bridge exit code | 0 |
+
+`acknowledgement_statuses` contains 324 `applied`, nine post-loss `timeout`,
+and 36 post-loss `publish_failed` rows; there are no null command IDs. The nine
+commands in flight at the broker boundary received no fabricated
+acknowledgments and later persisted their timeout statuses. Publication
+failures are expected transport failures after intentional broker shutdown.
+The output includes per-signal fallback timestamps after broker termination.
+
+### Five-minute attempt failed; acceptance remains open
+
+Exact command:
+
+```powershell
+python scripts/run_m1_live.py --live-seconds 300 --broker-kill-after 240 --realtime-delay 1 --broker-port 1884 --output-dir sim\output\r2-live-300s-20261201-g
+```
+
+The harness exited non-zero during the healthy-operation lifecycle gate, before
+intentional broker shutdown. Its preserved database has 205 published
+commands, 200 applied acknowledgments/statuses, and five final commands with
+no acknowledgment or terminal status. The output log shows the bridge
+connection being reset when the harness cleaned up after failure; it does not
+isolate why those five commands lacked terminal records. Its final bridge
+telemetry is at SUMO time 24 s, after which bridge-originated MQTT topics stop.
+A standalone SUMO 1.28.0 diagnostic on the same network and route file, run
+with `--end 300 --step-length 1`, exited successfully: 90 of 450 scheduled
+trips arrived by time 296, and no tripinfo record had `arrival=-1`. Diagnostic
+output is `sim/output/r2-live-diagnostic-20261202-a/tripinfo.xml`. This narrows
+the evidence to the integrated TraCI/MQTT/runtime path but does not isolate a
+root cause. It remains a genuine failure, not a pass, and the 300-second task
+remains open.
+
+The old 300-second run below is retained as historical baseline evidence. It
+predates the lifecycle persistence/timestamp remediation and must not be used
+as the current acceptance result.
+
+## Historical 300-second live M1 evidence (pre-Round 2)
 
 The harness ran 300 seconds of wall-clock-paced SUMO, killed its local broker
 after 240 seconds, and configured a 5-second bridge command timeout. Evidence
@@ -178,13 +256,22 @@ variable, so the test skipped by design; the skip was not caused by missing
 SUMO or Python dependencies. That pytest itself exercises one signal and one
 command/ack round trip, not a five-minute nine-signal run.
 
-The separate real harness covers more of the plan: all nine signals, live
-SUMO/MQTT/backend/dashboard processes, applied acknowledgments, a 240-second
-broker kill, and fallback for all nine. It is not a complete substitute for
-the skipped test or D04.13 acceptance because it is a different manually
-executed harness, does not run inside Docker Compose, does not establish
-per-command ACK completeness, and exposes the timeout/database traceability
-gap above.
+The opt-in test was then executed separately against local Mosquitto on port
+1884 with SUMO 1.28.0:
+
+```powershell
+VYRO_RUN_MQTT_E2E=1 pytest sim\tests\test_sumo_mqtt_control_e2e.py -q
+```
+
+Result: **1 passed**. The temporary broker was stopped after the test. This
+does not replace the five-minute all-signal gate.
+
+The successful current harness covers all nine signals and per-command
+reconciliation during a 40-second healthy interval, then verifies post-loss
+fallback for each signal. It is a 60-second native-process run, not the
+five-minute Docker Compose gate; the configured five-minute native-process
+attempt failed before broker shutdown. The one-signal opt-in pytest remains
+distinct.
 
 ## Heavy-demand evidence
 
@@ -207,6 +294,19 @@ trips and SUMO reached 1,800 seconds, but the queue did not clear:
 `run_demand_scenario.py` exited non-zero for failure to drain. Do not cite this
 as a passing heavy scenario. Source artifacts remain under
 `sim/output/d03-heavy-seed100/`.
+
+The selected Yerevan extract has 516 edges and nine signal controllers;
+`netcheck.py` reports 399/516 edges (77.3%) in the largest connected
+component. Existing network notes identify clipped turn-restriction relations
+and disconnected fringe roads. The heavy demand generator produced about 150
+invalid-route/no-valid-route warnings. This is consistent with network or OD
+coverage limitations but does not prove which warning caused each unfinished
+trip. A defensible correction requires network-owner review and one of:
+rebuilding the extract for a verified connected study area, repairing
+turn-restriction/connectivity data from authoritative source data, or
+restricting OD generation to validated connected edges. Each changes the
+experiment scope and needs approval; no arbitrary replacement or demand
+reduction was made.
 
 ## Docker Desktop blocker and administrator action
 

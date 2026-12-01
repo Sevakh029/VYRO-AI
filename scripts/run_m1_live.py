@@ -1,4 +1,4 @@
-"""Run a real five-minute SUMO/MQTT/backend control integration with fallback."""
+"""Run a wall-clock SUMO/MQTT/backend control integration with fallback."""
 
 from __future__ import annotations
 
@@ -12,9 +12,11 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+STATUS_PERSISTENCE_GRACE_S = 15
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -73,44 +75,151 @@ def _start_policy() -> None:
 def _acknowledged_signals(database: Path) -> set[str]:
     if not database.is_file():
         return set()
-    try:
-        with sqlite3.connect(database, timeout=1) as connection:
-            rows = connection.execute(
-                """
-                SELECT DISTINCT signal_id FROM received_acknowledgments
-                WHERE applied = 1
-                """
-            ).fetchall()
-    except sqlite3.Error:
-        return set()
+    with sqlite3.connect(database, timeout=1) as connection:
+        rows = connection.execute(
+            """
+            SELECT DISTINCT signal_id FROM received_acknowledgments
+            WHERE applied = 1
+            """
+        ).fetchall()
     return {str(row[0]) for row in rows}
 
 
-def _reconcile_healthy_commands(database: Path) -> dict[str, object]:
+def _reconcile_commands(
+    database: Path,
+    *,
+    published_after: str | None = None,
+    published_before: str | None = None,
+    status_before: str | None = None,
+    status_after: str | None = None,
+    acknowledgement_before: str | None = None,
+) -> dict[str, object]:
     if not database.is_file():
-        return {"published": 0, "acknowledged": 0, "missing": [], "publish_failures": 0}
+        raise FileNotFoundError(f"SQLite integration database not created: {database}")
     with sqlite3.connect(database, timeout=1) as connection:
+        published_query = (
+            "SELECT command_id, signal_id, published_at FROM published_commands"
+        )
+        published_filters: list[str] = []
+        published_parameters: list[str] = []
+        if published_after is not None:
+            published_filters.append("published_at >= ?")
+            published_parameters.append(published_after)
+        if published_before is not None:
+            published_filters.append("published_at < ?")
+            published_parameters.append(published_before)
+        if published_filters:
+            published_query += " WHERE " + " AND ".join(published_filters)
         published = connection.execute(
-            "SELECT command_id, signal_id FROM published_commands"
+            published_query,
+            published_parameters,
         ).fetchall()
         acknowledgements = connection.execute(
-            "SELECT DISTINCT command_id FROM received_acknowledgments"
+            "SELECT command_id, applied, received_at FROM received_acknowledgments"
         ).fetchall()
-        publish_failures = connection.execute(
-            "SELECT COUNT(*) FROM acknowledgement_statuses "
-            "WHERE status = 'publish_failed'"
-        ).fetchone()[0]
-    acknowledged_ids = {str(row[0]) for row in acknowledgements}
+        status_query = (
+            "SELECT command_id, status, timestamp FROM acknowledgement_statuses"
+        )
+        status_filters: list[str] = []
+        status_parameters: list[str] = []
+        if status_after is not None:
+            status_filters.append("timestamp >= ?")
+            status_parameters.append(status_after)
+        if status_before is not None:
+            status_filters.append("timestamp < ?")
+            status_parameters.append(status_before)
+        if status_filters:
+            status_query += " WHERE " + " AND ".join(status_filters)
+        statuses = connection.execute(
+            status_query + " ORDER BY timestamp",
+            status_parameters,
+        ).fetchall()
+        status_without_command_id = sum(
+            command_id is None for command_id, _, _ in statuses
+        )
+    published_ids = {str(command_id) for command_id, _, _ in published}
+    ack_by_id = {
+        str(command_id): bool(applied)
+        for command_id, applied, received_at in acknowledgements
+        if str(command_id) in published_ids
+        and (
+            acknowledgement_before is None
+            or str(received_at) < acknowledgement_before
+        )
+    }
+    latest_status: dict[str, str] = {}
+    for command_id, status, _timestamp in statuses:
+        if command_id is not None and str(command_id) in published_ids:
+            latest_status[str(command_id)] = str(status)
+    terminal_statuses = {
+        "applied",
+        "rejected",
+        "delayed_applied",
+        "delayed_rejected",
+        "publish_failed",
+        "timeout",
+        "duplicate",
+    }
     missing = [
-        {"command_id": str(command_id), "signal_id": str(signal_id)}
-        for command_id, signal_id in published
-        if str(command_id) not in acknowledged_ids
+        {
+            "command_id": str(command_id),
+            "signal_id": str(signal_id),
+            "published_at": str(published_at),
+        }
+        for command_id, signal_id, published_at in published
+        if str(command_id) not in ack_by_id
+        and latest_status.get(str(command_id)) not in terminal_statuses
     ]
+    status_missing = [
+        {
+            "command_id": str(command_id),
+            "signal_id": str(signal_id),
+            "published_at": str(published_at),
+        }
+        for command_id, signal_id, published_at in published
+        if latest_status.get(str(command_id)) not in terminal_statuses
+    ]
+    counts = {
+        "applied": sum(value is True for value in ack_by_id.values()),
+        "rejected": sum(value is False for value in ack_by_id.values()),
+        "delayed": sum(
+            status in {"delayed_applied", "delayed_rejected"}
+            for _, status, _ in statuses
+        ),
+        "publish_failed": sum(status == "publish_failed" for _, status, _ in statuses),
+        "timed_out": sum(status == "timeout" for _, status, _ in statuses),
+        "duplicate": sum(status == "duplicate" for _, status, _ in statuses),
+    }
     return {
         "published": len(published),
-        "acknowledged": len(acknowledged_ids),
+        "acknowledged": len(ack_by_id),
         "missing": missing,
-        "publish_failures": int(publish_failures),
+        "status_missing": status_missing,
+        "status_without_command_id": int(status_without_command_id),
+        "terminal_status_by_id": latest_status,
+        "status_events": [
+            {
+                "command_id": str(command_id),
+                "status": str(status),
+                "timestamp": str(timestamp),
+            }
+            for command_id, status, timestamp in statuses
+        ],
+        "terminal_statuses": counts,
+    }
+
+
+def _reconciliation_summary(reconciliation: dict[str, object]) -> dict[str, object]:
+    return {
+        key: reconciliation[key]
+        for key in (
+            "published",
+            "acknowledged",
+            "missing",
+            "status_missing",
+            "status_without_command_id",
+            "terminal_statuses",
+        )
     }
 
 
@@ -131,6 +240,7 @@ def main() -> None:
     parser.add_argument("--broker-kill-after", type=int, default=240)
     parser.add_argument("--realtime-delay", type=float, default=1.0)
     parser.add_argument("--broker-port", type=int, default=1884)
+    parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
     if args.live_seconds < 60 or not 10 <= args.broker_kill_after < args.live_seconds:
         raise ValueError("require live-seconds >= 60 and 10 <= broker-kill-after < live-seconds")
@@ -147,8 +257,14 @@ def main() -> None:
     env.update(_read_env_file(env_file))
     if not env.get("MQTT_USERNAME") or not env.get("MQTT_PASSWORD"):
         raise ValueError(".env must define MQTT_USERNAME and MQTT_PASSWORD")
-    output = ROOT / "sim" / "output" / f"m1-live-{args.live_seconds}s"
-    output.mkdir(parents=True, exist_ok=True)
+    output = (
+        args.output_dir.resolve()
+        if args.output_dir is not None
+        else ROOT / "sim" / "output" / f"m1-live-{args.live_seconds}s"
+    )
+    if output.exists():
+        raise FileExistsError(f"Refusing to overwrite live integration evidence: {output}")
+    output.mkdir(parents=True)
     env.update({
         "MQTT_HOST": "127.0.0.1",
         "MQTT_PORT": str(args.broker_port),
@@ -194,7 +310,7 @@ def main() -> None:
         encoding="utf-8",
     )
     database = Path(env["VYRO_SQLITE_DB_PATH"])
-    database.unlink(missing_ok=True)
+    healthy_started_text = ""
     logs = {
         "broker": (output / "broker.log").open("wb"),
         "backend": (output / "backend.log").open("wb"),
@@ -269,6 +385,8 @@ def main() -> None:
             "--tripinfo-output",
             str(output / "tripinfo.xml"),
         ]
+        healthy_started_at = datetime.now(UTC)
+        healthy_started_text = healthy_started_at.isoformat()
         processes["bridge"] = subprocess.Popen(
             bridge_command,
             cwd=ROOT,
@@ -291,25 +409,45 @@ def main() -> None:
             missing = sorted(expected_signals - _acknowledged_signals(database))
             raise RuntimeError(f"no applied acknowledgement for signals: {missing}")
 
-        reconciliation = _reconcile_healthy_commands(database)
-        if reconciliation["publish_failures"]:
-            raise RuntimeError(
-                f"unexpected publication failures during healthy operation: "
-                f"{reconciliation['publish_failures']}"
-            )
-        if reconciliation["missing"]:
-            raise RuntimeError(
-                f"command lifecycle did not reconcile during healthy operation: "
-                f"{reconciliation['missing']}"
-            )
-
         kill_at = live_started_at + args.broker_kill_after
         while time.monotonic() < kill_at:
             if processes["bridge"].poll() is not None:
                 raise RuntimeError("SUMO bridge exited before broker-kill fallback")
+            reconciliation = _reconcile_commands(
+                database,
+                published_after=healthy_started_text,
+                status_after=healthy_started_text,
+            )
+            statuses = reconciliation["terminal_statuses"]
+            if (
+                statuses["publish_failed"]
+                or statuses["timed_out"]
+                or statuses["rejected"]
+            ):
+                raise RuntimeError(
+                    "unexpected command terminal status during healthy operation: "
+                    f"{statuses}"
+                )
+            expired_before = datetime.now(UTC) - timedelta(
+                seconds=STATUS_PERSISTENCE_GRACE_S
+            )
+            overdue = [
+                item
+                for item in (
+                    reconciliation["missing"] + reconciliation["status_missing"]
+                )
+                if datetime.fromisoformat(item["published_at"]) < expired_before
+            ]
+            if overdue:
+                raise RuntimeError(
+                    "command lifecycle did not reconcile during healthy operation: "
+                    f"{overdue}"
+                )
             time.sleep(min(1, kill_at - time.monotonic()))
         _terminate(processes["broker"])
         processes["broker"] = None
+        broker_killed_at = datetime.now(UTC)
+        broker_killed_text = broker_killed_at.isoformat()
 
         bridge_deadline = live_started_at + args.live_seconds + 120
         while processes["bridge"].poll() is None and time.monotonic() < bridge_deadline:
@@ -319,26 +457,132 @@ def main() -> None:
         if processes["bridge"].returncode != 0:
             raise RuntimeError("SUMO bridge returned a failure; inspect bridge.log")
 
+        reconciliation_deadline = time.monotonic() + 10
+        while time.monotonic() < reconciliation_deadline:
+            reconciliation = _reconcile_commands(
+                database,
+                published_after=healthy_started_text,
+                status_after=healthy_started_text,
+            )
+            if not reconciliation["missing"] and not reconciliation["status_missing"]:
+                break
+            time.sleep(0.25)
+        if reconciliation["missing"] or reconciliation["status_missing"]:
+            raise RuntimeError(
+                "terminal command lifecycle records are missing after broker loss: "
+                f"{reconciliation}"
+            )
+        if reconciliation["status_without_command_id"]:
+            raise RuntimeError(
+                "terminal statuses were persisted without command IDs: "
+                f"{reconciliation['status_without_command_id']}"
+            )
+        boundary_reconciliation = _reconcile_commands(
+            database,
+            published_after=healthy_started_text,
+            published_before=broker_killed_text,
+            status_after=healthy_started_text,
+            status_before=broker_killed_text,
+            acknowledgement_before=broker_killed_text,
+        )
+        healthy_failures = {
+            status: boundary_reconciliation["terminal_statuses"][status]
+            for status in ("rejected", "publish_failed", "timed_out")
+            if boundary_reconciliation["terminal_statuses"][status]
+        }
+        if healthy_failures:
+            raise RuntimeError(
+                "command lifecycle failed during healthy broker operation: "
+                f"{healthy_failures}"
+            )
+        boundary_inflight_by_id = {
+            item["command_id"]: item
+            for item in (
+                boundary_reconciliation["missing"]
+                + boundary_reconciliation["status_missing"]
+            )
+        }
+        boundary_inflight = list(boundary_inflight_by_id.values())
+        overdue_boundary = [
+            item
+            for item in boundary_inflight
+            if datetime.fromisoformat(item["published_at"])
+            < broker_killed_at - timedelta(seconds=STATUS_PERSISTENCE_GRACE_S)
+        ]
+        if overdue_boundary:
+            raise RuntimeError(
+                "commands older than the allowed shutdown-boundary drain remain "
+                f"unreconciled: {overdue_boundary}"
+            )
+        boundary_statuses = {
+            command_id: boundary_reconciliation["terminal_status_by_id"].get(
+                command_id
+            )
+            for command_id in (
+                item["command_id"] for item in boundary_inflight
+            )
+        }
+        post_shutdown_events = [
+            event
+            for event in reconciliation["status_events"]
+            if datetime.fromisoformat(event["timestamp"]) >= broker_killed_at
+        ]
+        post_shutdown_status_counts: dict[str, int] = {}
+        for event in post_shutdown_events:
+            status = event["status"]
+            post_shutdown_status_counts[status] = (
+                post_shutdown_status_counts.get(status, 0) + 1
+            )
+
         bridge_log = (output / "bridge.log").read_text(
             encoding="utf-8",
             errors="replace",
         )
-        fallback_signals = {
-            line.rsplit("signal ", 1)[1].split(" returned", 1)[0]
+        fallback_events = {
+            line.rsplit("signal ", 1)[1].split(" returned", 1)[0]: (
+                datetime.fromisoformat(line.split("fallback_utc=", 1)[1])
+                if "fallback_utc=" in line
+                else None
+            )
             for line in bridge_log.splitlines()
             if "returned to fixed-time program" in line and "signal " in line
         }
-        missing_fallback = sorted(expected_signals - fallback_signals)
+        missing_fallback = sorted(expected_signals - set(fallback_events))
         if missing_fallback:
-            raise RuntimeError(f"fixed-time fallback missing for signals: {missing_fallback}")
+            raise RuntimeError(
+                f"fixed-time fallback missing for signals: {missing_fallback}"
+            )
+        early_fallback = sorted(
+            signal_id
+            for signal_id in expected_signals
+            if fallback_events[signal_id] is None
+            or fallback_events[signal_id] < broker_killed_at
+        )
+        if early_fallback:
+            raise RuntimeError(
+                "fallback did not occur after broker shutdown for signals: "
+                f"{early_fallback}"
+            )
 
         print(json.dumps({
             "live_seconds": args.live_seconds,
             "broker_killed_after_seconds": args.broker_kill_after,
             "signals": sorted(expected_signals),
             "applied_acknowledged_signals": sorted(acknowledged),
-            "healthy_command_reconciliation": reconciliation,
-            "fallback_signals": sorted(fallback_signals),
+            "healthy_command_reconciliation": _reconciliation_summary(
+                boundary_reconciliation
+            ),
+            "healthy_interval_started_at": healthy_started_text,
+            "healthy_interval_ended_at": broker_killed_at.isoformat(),
+            "shutdown_boundary_inflight_commands": boundary_inflight,
+            "shutdown_boundary_terminal_statuses": boundary_statuses,
+            "post_shutdown_status_counts": post_shutdown_status_counts,
+            "fallback_signals": sorted(fallback_events),
+            "broker_killed_at": broker_killed_at.isoformat(),
+            "fallback_events": {
+                signal_id: timestamp.isoformat() if timestamp else None
+                for signal_id, timestamp in fallback_events.items()
+            },
             "database": str(database),
             "logs": {name: str(output / f"{name}.log") for name in logs},
             "bridge_exit_code": processes["bridge"].returncode,

@@ -85,7 +85,7 @@ def test_successful_tick_publishes_stub_action() -> None:
 
     assert len(commands) == 1
     assert publisher.commands[0].signal_id == "signal-1"
-    assert publisher.commands[0].phase == 1
+    assert publisher.commands[0].phase == 2
 
 
 def test_missing_and_stale_state_are_skipped() -> None:

@@ -54,7 +54,7 @@ jobs:
         run: |
           python -m pip install -e ".[dev,backend,sim]"
           npm ci --prefix dashboard
-      - name: Run real five-minute-path integration with broker kill
+      - name: Run real 60-second all-signal integration with broker kill
         env:
           SUMO_HOME: /usr/share/sumo
         run: |

@@ -21,6 +21,7 @@ export interface VehicleState extends TimestampFields {
   speed_mps: number;
   heading_deg: number;
   vehicle_type?: "car" | "minibus" | "truck" | "emergency" | "unknown";
+  edge_id?: string;
 }
 
 export interface IntersectionState extends TimestampFields {
@@ -160,6 +161,9 @@ function isVehicleState(
     isFiniteNumber(value.longitude) &&
     isFiniteNumber(value.speed_mps) &&
     isFiniteNumber(value.heading_deg) &&
+    (value.edge_id === undefined ||
+      value.edge_id === null ||
+      isNonEmptyString(value.edge_id)) &&
     (value.vehicle_type === undefined ||
       ["car", "minibus", "truck", "emergency", "unknown"].some(
         (vehicleType) => vehicleType === value.vehicle_type,

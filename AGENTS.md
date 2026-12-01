@@ -41,9 +41,9 @@ Use the `vyro/v1/#` namespace and JSON UTF-8 payloads.
 - Schemas and public message shapes belong in Pydantic models in `backend/src/vyro_backend/`.
 - All wall-clock experiment timestamps and state timestamps must be timezone-aware UTC.
 - Tests use pytest. Controller tests must use the reserved seed constants.
-- Reserved seeds live in `controller/src/vyro_controller/seeds.py`: `TUNING_SEEDS` is
-  `tuple(range(100, 110))`, matching the MVP plan. `TEST_SEEDS` and `HELD_OUT_SEEDS`
-  are `tuple(range(1000, 1020))`. They must remain disjoint.
+- Reserved seeds live in `controller/src/vyro_controller/seeds.py`:
+  `TUNING_SEEDS` is `(1, 2, 3, 4, 5)` and `TEST_SEEDS` is
+  `tuple(range(100, 110))`. They must remain disjoint.
 - `HELD_OUT_SEEDS` is `tuple(range(1000, 1020))`; it is not for tuning, demo selection,
   or evaluation until the final experiment after MVP freeze.
 - Keep one feature per branch and add the focused tests with it.

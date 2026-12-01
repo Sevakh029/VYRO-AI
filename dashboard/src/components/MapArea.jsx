@@ -3,7 +3,7 @@ import { CircleMarker, GeoJSON, MapContainer, Popup, TileLayer } from 'react-lea
 import { SignalMarker } from './SignalMarker'
 import { getSignalId } from './signalId'
 import { generateMockIntersectionStates } from '../mockSignals'
-import { getRoadSpeedStyle } from './roadSpeed'
+import { aggregateEdgeSpeeds, getRoadSpeedStyle } from './roadSpeed'
 
 const CENTER = [40.20408, 44.49249]
 let clockNow = Date.now()
@@ -51,12 +51,17 @@ function MapArea({
   intersectionsById = {},
   useMockSignals = false,
   onMockMessage,
+  vehicleItems = [],
 }) {
   const [network, setNetwork] = useState(null)
   const now = useSyncExternalStore(
     subscribeToClock,
     getClockSnapshot,
     getClockSnapshot,
+  )
+  const edgeSpeeds = useMemo(
+    () => aggregateEdgeSpeeds(vehicleItems, now),
+    [vehicleItems, now],
   )
 
   useEffect(() => {
@@ -128,7 +133,7 @@ function MapArea({
           {roads.features.length > 0 && (
             <GeoJSON
               data={roads}
-              style={getRoadSpeedStyle}
+              style={(feature) => getRoadSpeedStyle(feature, edgeSpeeds)}
             />
           )}
           {signals.map((feature, index) => (

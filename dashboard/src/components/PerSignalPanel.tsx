@@ -1,5 +1,8 @@
 import type { TrackedItem } from "../store";
 import type { AckMessage, CommandMessage, IntersectionState } from "../types";
+import { STALE_THRESHOLD_MS } from "../types";
+
+const COMMAND_TIMEOUT_MS = 30_000;
 
 interface PerSignalPanelProps {
   intersections: Record<string, TrackedItem<IntersectionState>>;
@@ -46,20 +49,44 @@ export function PerSignalPanel({
               )
               .sort((left, right) => right.lastUpdated - left.lastUpdated);
             const latestCommand = commands[0]?.value;
-            const latestAck = history
+            const latestCommandItem = commands[0];
+            const latestAckItem = latestCommand
+              ? history
               .filter(
                 (item) =>
                   item.value.topic === "vyro/v1/controller/ack" &&
                   "signal_id" in item.value &&
-                  item.value.signal_id === signalId,
+                  item.value.signal_id === signalId &&
+                  item.value.command_id === latestCommand.command_id,
               )
-              .sort((left, right) => right.lastUpdated - left.lastUpdated)[0]?.value;
-            const acknowledgement =
-              latestAck && "applied" in latestAck
-                ? latestAck.applied
+              .sort((left, right) => right.lastUpdated - left.lastUpdated)[0]
+              : undefined;
+            const commandIsStale =
+              latestCommandItem !== undefined &&
+              latestCommandItem.stale;
+            const ackIsStale =
+              latestAckItem !== undefined &&
+              latestAckItem.stale;
+            let acknowledgement = "None";
+            if (latestCommandItem) {
+              const age = now - latestCommandItem.lastUpdated;
+              if (latestAckItem && "applied" in latestAckItem.value) {
+                acknowledgement = latestAckItem.value.applied
                   ? "Applied"
-                  : "Rejected"
-                : "Pending";
+                  : "Rejected";
+                if (ackIsStale) acknowledgement += " (stale)";
+              } else if (age > COMMAND_TIMEOUT_MS) {
+                acknowledgement = "Timed out";
+              } else if (commandIsStale) {
+                acknowledgement = "Stale";
+              } else {
+                acknowledgement = "Pending";
+              }
+            }
+            const stateIsStale =
+              intersections[signalId] !== undefined &&
+              (intersections[signalId].stale ||
+                now - intersections[signalId].lastUpdated > STALE_THRESHOLD_MS);
             const elapsed =
               timeInPhase === null
                 ? "—"
@@ -70,9 +97,15 @@ export function PerSignalPanel({
                 <h3>{signalId}</h3>
                 <dl>
                   <dt>Phase</dt>
-                  <dd>{phase === undefined ? "No data" : String(phase)}</dd>
+                  <dd>
+                    {phase === undefined
+                      ? "No data"
+                      : stateIsStale
+                        ? `Stale (${String(phase)})`
+                        : String(phase)}
+                  </dd>
                   <dt>Time in phase</dt>
-                  <dd>{elapsed}</dd>
+                  <dd>{stateIsStale ? "Stale" : elapsed}</dd>
                   <dt>Last command</dt>
                   <dd>
                     {latestCommand && "phase" in latestCommand
