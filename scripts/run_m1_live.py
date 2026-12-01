@@ -217,6 +217,56 @@ def _password_access_diagnostics(password_file: Path) -> dict[str, object]:
     return result
 
 
+def _broker_config_access_diagnostics(config_file: Path) -> dict[str, object]:
+    result: dict[str, object] = {
+        "path": str(config_file),
+        "readable_by_launcher": os.access(config_file, os.R_OK),
+    }
+    try:
+        details = config_file.stat()
+        result.update(
+            mode=oct(details.st_mode & 0o777),
+            owner_uid=getattr(details, "st_uid", None),
+            owner_gid=getattr(details, "st_gid", None),
+            is_file=config_file.is_file(),
+        )
+    except OSError as exc:
+        result["stat_error"] = type(exc).__name__
+    ancestors = []
+    path = config_file.parent
+    while True:
+        ancestor: dict[str, object] = {
+            "path": str(path),
+            "searchable": os.access(path, os.X_OK),
+        }
+        try:
+            details = path.stat()
+            ancestor.update(
+                mode=oct(details.st_mode & 0o777),
+                owner_uid=getattr(details, "st_uid", None),
+                owner_gid=getattr(details, "st_gid", None),
+            )
+        except OSError as exc:
+            ancestor["stat_error"] = type(exc).__name__
+        ancestors.append(ancestor)
+        if path.parent == path:
+            break
+        path = path.parent
+    result["parent_path_access"] = ancestors
+    return result
+
+
+def _broker_effective_uid(
+    process_identity: dict[str, object] | None,
+    launch_uid: int | None,
+) -> int | None:
+    if process_identity is not None:
+        effective_uid = process_identity.get("effective_uid")
+        if isinstance(effective_uid, int):
+            return effective_uid
+    return launch_uid
+
+
 def _assert_port_available(port: int) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:
@@ -978,10 +1028,26 @@ def main() -> None:
                 "The broker launcher cannot traverse mosquitto/data"
             )
     broker_launch_uid = password_access.get("process_uid")
+    broker_config = output / "mosquitto.conf"
+    if not args.docker_services:
+        broker_config.write_text(
+            f"listener {args.broker_port} 127.0.0.1\n"
+            "allow_anonymous false\n"
+            f"password_file {password_file.as_posix()}\n"
+            "persistence false\n"
+            "log_dest stdout\n",
+            encoding="utf-8",
+        )
+    broker_config_access = (
+        None
+        if args.docker_services
+        else _broker_config_access_diagnostics(broker_config)
+    )
     (output / "diagnostics.json").write_text(
         json.dumps(
             {
                 "password_access": password_access,
+                "broker_config_access": broker_config_access,
                 "broker_launch_uid": broker_launch_uid,
                 "broker_launched_as_non_root": (
                     None
@@ -999,16 +1065,6 @@ def main() -> None:
         + "\n",
         encoding="utf-8",
     )
-    broker_config = output / "mosquitto.conf"
-    if not args.docker_services:
-        broker_config.write_text(
-            f"listener {args.broker_port} 127.0.0.1\n"
-            "allow_anonymous false\n"
-            f"password_file {password_file.as_posix()}\n"
-            "persistence false\n"
-            "log_dest stdout\n",
-            encoding="utf-8",
-        )
     database = Path(env["VYRO_SQLITE_DB_PATH"])
     healthy_started_text = ""
     process_health = (output / "process_health.jsonl").open("w", encoding="utf-8")
@@ -1400,24 +1456,23 @@ def main() -> None:
                 )
         diagnostics = {
             "password_access": password_access,
+            "broker_config_access": broker_config_access,
             "broker_launch_uid": broker_launch_uid,
             "broker_process_identity": broker_identity,
             "broker_launched_as_non_root": (
                 None
                 if args.docker_services
-                else (
-                    broker_identity.get("effective_uid")
-                    if broker_identity is not None
-                    else broker_launch_uid
+                else _broker_effective_uid(
+                    broker_identity,
+                    broker_launch_uid,
                 ) not in (None, 0)
             ),
             "privilege_drop_expected": (
                 None
                 if args.docker_services
-                else (
-                    broker_identity.get("effective_uid")
-                    if broker_identity is not None
-                    else broker_launch_uid
+                else _broker_effective_uid(
+                    broker_identity,
+                    broker_launch_uid,
                 ) == 0
             ),
             "broker_managed_by_compose": args.docker_services,

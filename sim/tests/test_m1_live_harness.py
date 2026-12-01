@@ -4,6 +4,8 @@ from pathlib import Path
 
 from scripts.run_m1_live import (
     _acknowledged_signals,
+    _broker_config_access_diagnostics,
+    _broker_effective_uid,
     _healthy_interval_failures,
     _kill_compose_broker,
     _last_simulation_time,
@@ -11,6 +13,36 @@ from scripts.run_m1_live import (
     _sanitize_text,
     _sqlite_persistence_metrics,
 )
+
+
+def test_broker_config_diagnostics_capture_file_and_parent_access(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    config = tmp_path / "mosquitto.conf"
+    config.write_text("allow_anonymous false\n", encoding="utf-8")
+    monkeypatch.setattr("scripts.run_m1_live.os.access", lambda _path, _mode: True)
+
+    result = _broker_config_access_diagnostics(config)
+
+    assert result["path"] == str(config)
+    assert result["readable_by_launcher"] is True
+    assert result["is_file"] is True
+    assert "mode" in result
+    assert "owner_uid" in result
+    assert "owner_gid" in result
+    parent_access = result["parent_path_access"][0]
+    assert parent_access["path"] == str(tmp_path)
+    assert parent_access["searchable"] is True
+    assert "mode" in parent_access
+    assert "owner_uid" in parent_access
+    assert "owner_gid" in parent_access
+
+
+def test_broker_effective_uid_uses_launch_uid_when_process_has_exited() -> None:
+    assert _broker_effective_uid({"pid": 4699}, 1001) == 1001
+    assert _broker_effective_uid({"effective_uid": 0}, 1001) == 0
+    assert _broker_effective_uid(None, None) is None
 
 
 def test_last_simulation_time_reads_latest_bridge_tick(tmp_path: Path) -> None:
