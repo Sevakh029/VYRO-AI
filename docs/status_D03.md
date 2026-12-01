@@ -249,12 +249,16 @@ bundle.
 
 ## D03 outstanding items
 
-1. Re-run GitHub Actions after approval. Latest run 46700526656/job
-   142832450416 failed before integration because CI accessed missing
-   `traci.__version__`; the working-tree fix is not yet remotely verified.
-   The earlier run 46622484264/job 142555547329 failed with `local Mosquitto
-   exited`; no artifact, broker stderr, or exit code is available, so that
-   Linux startup failure remains unresolved.
+1. Re-run GitHub Actions after approval. Run 46710154395/job 142867096184
+   passed Python 3.11/3.12 and dashboard, then Mosquitto exited 3 opening its
+   config. Artifact 15522700923 records mode 0644, owner UID/GID 1001,
+   launcher readability, and searchable ancestors. Ubuntu Resolute's Mosquitto
+   AppArmor profile, if active on the runner, permits config reads under
+   `/etc/mosquitto`, not the workspace. This is the best-supported explanation,
+   but the failed run preserved no profile status or kernel denial. The current
+   working-tree change stages the temporary config and 0600 password file under
+   those allowed paths and captures profile/kernel-denial diagnostics; remote
+   verification is pending.
 2. Resolve heavy-route connectivity/backlog; preserve the `arrival=-1`
    validator fix and rerun unchanged 1.5× demand.
 3. Create issue IDs if required by the plan's issue-tracking criterion.

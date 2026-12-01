@@ -256,6 +256,24 @@ def _broker_config_access_diagnostics(config_file: Path) -> dict[str, object]:
     return result
 
 
+def _write_broker_config(
+    evidence_file: Path,
+    config_file: Path,
+    password_file: Path,
+    port: int,
+) -> None:
+    config = (
+        f"listener {port} 127.0.0.1\n"
+        "allow_anonymous false\n"
+        f"password_file {password_file.as_posix()}\n"
+        "persistence false\n"
+        "log_dest stdout\n"
+    )
+    config_file.write_text(config, encoding="utf-8")
+    if config_file != evidence_file:
+        evidence_file.write_text(config, encoding="utf-8")
+
+
 def _broker_effective_uid(
     process_identity: dict[str, object] | None,
     launch_uid: int | None,
@@ -941,6 +959,16 @@ def main() -> None:
     )
     parser.add_argument("--realtime-delay", type=float, default=1.0)
     parser.add_argument("--broker-port", type=int, default=1884)
+    parser.add_argument(
+        "--broker-config-path",
+        type=Path,
+        help="optional path for the local Mosquitto config",
+    )
+    parser.add_argument(
+        "--broker-password-file",
+        type=Path,
+        help="optional path for the local Mosquitto password file",
+    )
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument(
         "--docker-services",
@@ -990,7 +1018,11 @@ def main() -> None:
         env.get("PYTHONPATH", ""),
     ])
 
-    password_file = ROOT / "mosquitto" / "data" / "passwords"
+    password_file = (
+        args.broker_password_file.resolve()
+        if args.broker_password_file is not None
+        else ROOT / "mosquitto" / "data" / "passwords"
+    )
     if args.docker_services:
         broker = ""
         node = ""
@@ -1028,15 +1060,18 @@ def main() -> None:
                 "The broker launcher cannot traverse mosquitto/data"
             )
     broker_launch_uid = password_access.get("process_uid")
-    broker_config = output / "mosquitto.conf"
+    evidence_broker_config = output / "mosquitto.conf"
+    broker_config = (
+        args.broker_config_path.resolve()
+        if args.broker_config_path is not None
+        else evidence_broker_config
+    )
     if not args.docker_services:
-        broker_config.write_text(
-            f"listener {args.broker_port} 127.0.0.1\n"
-            "allow_anonymous false\n"
-            f"password_file {password_file.as_posix()}\n"
-            "persistence false\n"
-            "log_dest stdout\n",
-            encoding="utf-8",
+        _write_broker_config(
+            evidence_broker_config,
+            broker_config,
+            password_file,
+            args.broker_port,
         )
     broker_config_access = (
         None

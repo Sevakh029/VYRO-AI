@@ -12,6 +12,7 @@ from scripts.run_m1_live import (
     _reconcile_commands,
     _sanitize_text,
     _sqlite_persistence_metrics,
+    _write_broker_config,
 )
 
 
@@ -43,6 +44,26 @@ def test_broker_effective_uid_uses_launch_uid_when_process_has_exited() -> None:
     assert _broker_effective_uid({"pid": 4699}, 1001) == 1001
     assert _broker_effective_uid({"effective_uid": 0}, 1001) == 0
     assert _broker_effective_uid(None, None) is None
+
+
+def test_broker_config_can_be_staged_outside_evidence_directory(
+    tmp_path: Path,
+) -> None:
+    evidence_directory = tmp_path / "evidence"
+    system_config_directory = tmp_path / "etc" / "mosquitto" / "conf.d"
+    evidence_directory.mkdir()
+    system_config_directory.mkdir(parents=True)
+    evidence_file = evidence_directory / "mosquitto.conf"
+    config_file = system_config_directory / "vyro-live.conf"
+    password_file = tmp_path / "etc" / "mosquitto" / "passwords"
+
+    _write_broker_config(evidence_file, config_file, password_file, 1884)
+
+    config = config_file.read_text(encoding="utf-8")
+    assert config == evidence_file.read_text(encoding="utf-8")
+    assert "allow_anonymous false\n" in config
+    assert f"password_file {password_file.as_posix()}\n" in config
+    assert "listener 1884 127.0.0.1\n" in config
 
 
 def test_last_simulation_time_reads_latest_bridge_tick(tmp_path: Path) -> None:

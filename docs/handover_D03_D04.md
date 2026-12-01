@@ -31,14 +31,17 @@ Remains unresolved:
 
 - the heavy scenario did not drain and is blocked by invalid/no-valid-route
   warnings and backlog;
-- GitHub Actions run `46700526656`, job `142832450416`, passed the Python
-  3.11/3.12 and dashboard jobs but failed before integration because the CI
-  version probe accessed missing `traci.__version__`; the working-tree fix is
-  not yet remotely verified;
-- the earlier run `46622484264`, job `142555547329`, failed with
-  `local Mosquitto exited`. GitHub has no artifact, broker stderr, or
-  subprocess exit code for that run, so the Linux Mosquitto startup cause
-  remains unresolved;
+- GitHub Actions run `46710154395`, job `142867096184`, passed Python
+  3.11/3.12 and dashboard CI but Mosquitto exited 3 opening its config;
+  artifact `15522700923` confirms the file and all ancestor permissions were
+  readable/searchable;
+- the runner installed Mosquitto `2.0.22-5build1`, matching Ubuntu Resolute.
+  Its packaged AppArmor profile for `/usr/sbin/mosquitto`, if active on the
+  runner, only permits config reads under `/etc/mosquitto`, making this the
+  best-supported root-cause diagnosis. The current uncommitted fix stages the
+  config and `0600` password file in allowed paths and collects profile/kernel
+  diagnostics; the failed runner's kernel denial was not preserved, so remote
+  verification is still required;
 - formal team approval is still needed before treating normal-only operation as
   an approved scope reduction for the heavy-demand limitation.
 
@@ -94,11 +97,12 @@ heavy-demand/scope decision remain open:
 9. CI compatibility, D03.09–D03.12, experiment provenance, and SQLite event
    timestamps have been remediated and tested; D03/D04 details are in the
    status docs/register. No issue IDs were created.
-10. GitHub Actions run 46700526656/job 142832450416 failed during dependency
-    version verification on commit `48d3a57`; the corrected working-tree
-    version check has not been pushed or remotely verified. The older run
-    46622484264/job 142555547329 failed at Mosquitto startup and has no
-    diagnostic artifact, so that separate cause remains unknown.
+10. The missing TraCI version-metadata failure was resolved and run
+    46710154395/job 142867096184 reached the live M1 step. It failed because
+    Ubuntu Resolute's Mosquitto AppArmor profile, if active on the runner,
+    restricts config reads to `/etc/mosquitto`; the targeted staging fix is
+    uncommitted and requires a remote rerun. Artifact 15522700923 contains the
+    POSIX access evidence.
 11. `TUNING_SEEDS=100–109` and `HELD_OUT_SEEDS=1000–1019`; no held-out seed
    was used.
 
@@ -232,16 +236,18 @@ production dependency tree contains no copy. The lockfile resolves 7.1.2, and
 to MVP tuning/evaluation seeds 100–109 and final held-out seeds 1000–1019;
 none of the held-out seeds was used.
 
-GitHub Actions run `46622484264`, job `142555547329`, has no uploaded artifact,
-broker log, or subprocess exit code; the exact Linux Mosquitto startup failure
-remains unconfirmed. The later run `46700526656`, job `142832450416`, passed
-Python 3.11/3.12 and dashboard but failed before integration because its
-version probe assumed `traci.__version__` exists. The working-tree fix reuses
-the strict bridge validator and distribution metadata fallback, but still
-requires remote verification. Local SUMO 1.28.0 and sumolib 1.28.0 are
-compatible; bundled TraCI's `0.0.0` placeholder is accepted only when both
-tools share the same SUMO `tools` directory. Docker Compose acceptance passed
-locally; neither result resolves the separate remote Mosquitto failure.
+Run `46710154395`, job `142867096184`, passed Python/dashboard checks and
+reached live M1. Its Mosquitto config was owner-readable (`0644`, UID/GID
+1001) and every parent directory was searchable, but the broker exited 3.
+Ubuntu Resolute's packaged Mosquitto AppArmor profile, if active on the runner,
+permits config reads only under `/etc/mosquitto`, matching the workspace failure.
+The local Docker container exposed no AppArmor profile/securityfs. The exact
+remote kernel denial was not retained. The working-tree fix stages config
+under `/etc/mosquitto/conf.d` and the password file under `/etc/mosquitto`
+with mode `0600`, and adds failure-time profile/kernel evidence. It is not yet
+remotely verified. The earlier run `46622484264` has no artifact, so its
+original startup failure remains independently unresolved. Local SUMO 1.28.0
+and sumolib 1.28.0 remain compatible; no held-out seed was used.
 
 ## Historical Round 2 live evidence
 

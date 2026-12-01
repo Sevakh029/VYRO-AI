@@ -197,17 +197,19 @@ history.
   with `RuntimeError: local Mosquitto exited`. GitHub reports no artifacts for
   that run, and its job log contains neither broker stderr nor the Mosquitto
   subprocess exit code; the Linux startup cause remains unconfirmed.
-  Subsequent run 46700526656/job 142832450416, on commit
-  `48d3a57cb148fe9dc7acc0d9be9c30c330d458cc`, passed the Python 3.11, Python
-  3.12, and dashboard jobs, but failed in dependency verification after
-  installing TraCI/sumolib 1.25.0: the bundled `traci` module has no
-  `__version__` attribute. The live integration was skipped.
-  The working-tree fix calls `validate_sumo_tool_versions`; missing module
-  attributes fall back to installed distribution metadata, while binary,
-  module, and distribution versions remain checked for equality. Regression
-  tests cover missing attributes, the existing `0.0.0` bundled-tools
-  placeholder, and genuine version mismatches. This fix has not yet been
-  pushed or remotely verified.
+  Run 46700526656/job 142832450416 exposed a missing `traci.__version__`
+  attribute; the strict metadata-fallback fix subsequently passed in
+  46710154395/job 142867096184. That run reached Mosquitto startup and failed
+  with exit code 3 opening the workspace config. Artifact 15522700923 confirms
+  mode 0644, owner UID/GID 1001, launcher readability, and searchable parent
+  directories. The runner installed Mosquitto 2.0.22-5build1, matching Ubuntu
+  Resolute; its packaged AppArmor profile for `/usr/sbin/mosquitto`, if active
+  on the runner, permits config reads under `/etc/mosquitto`, not the workspace.
+  This is the best-supported explanation, but the failed runner's profile
+  status and kernel denial were not captured. The working-tree correction
+  stages a temporary config in `/etc/mosquitto/conf.d` and an owner-only
+  password file in `/etc/mosquitto`, without changing the profile or
+  authentication; remote verification is still required.
 
 ## P4
 
@@ -270,15 +272,15 @@ history.
   reconciled 2,385/2,385 (2,358 applied, 27 safety-rejected) and 2,376/2,376
   (2,357 applied, 19 safety-rejected), with zero healthy timeouts/publication
   failures and all nine fallbacks. Post-loss failures were persisted with
-  command IDs and terminal statuses. M1 remains incomplete: latest CI run
-  46700526656 fails in the version check, the earlier Linux Mosquitto startup
-  failure from run 46622484264 remains unexplained, and the heavy-demand/
-  normal-only scope decision remains unresolved. No v0.2 tag was created.
+  command IDs and terminal statuses. M1 remains incomplete: run 46710154395
+  still fails at Mosquitto startup; the current AppArmor-path correction is
+  not remotely verified, and the heavy-demand/normal-only scope decision
+  remains unresolved. No v0.2 tag was created.
 
 ## Remaining acceptance blockers
 
-- Obtain approval to rerun remote CI; the failed run was on the audited
-  baseline commit and no push was made.
+- Obtain approval to push the targeted working-tree remediation and rerun
+  remote CI; the latest failure is not yet resolved by independent verification.
 - Resolve the documented heavy-route/backlog limitation or obtain formal
   approval for the plan-permitted normal-only scope reduction. Demand and
   network topology were not changed.
@@ -408,10 +410,12 @@ acknowledgment as `unknown`, outside both integration evidence windows.
 Mosquitto and backend were restarted after acceptance and finished healthy;
 the dashboard remained available.
 
-Remote CI remains unverified on the current working-tree fix. Run
-46700526656/job 142832450416 failed on commit
-`48d3a57cb148fe9dc7acc0d9be9c30c330d458cc` before the live integration because
-its version probe assumed `traci.__version__` exists. The earlier run
-46622484264/job 142555547329 failed at local Mosquitto startup on the audited
-baseline; GitHub has no artifact for that run, so its root cause is still
-unknown. No push or rerun of the current fix has occurred.
+Run 46710154395/job 142867096184 passed Python and dashboard CI and reached
+live M1, where Mosquitto exited 3 opening the workspace config. Artifact
+15522700923 confirms normal DAC access. Ubuntu Resolute's packaged Mosquitto
+AppArmor profile, if active on the runner, restricts config reads to
+`/etc/mosquitto`; the current
+working-tree remediation stages config and the 0600 password file in its
+allowed paths and adds failure-time profile/kernel diagnostics. The failed
+runner's audit denial was not retained, and this fix has not been pushed or
+remotely verified.
