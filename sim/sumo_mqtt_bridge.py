@@ -13,6 +13,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 from pathlib import Path
 from threading import Event, Lock, Thread, get_ident
 from time import monotonic, sleep
@@ -935,6 +937,16 @@ def load_network(network_file: Path) -> Any:
     return sumolib.net.readNet(str(network_file), withPrograms=True)
 
 
+def _python_tool_version(module: Any, distribution: str) -> str:
+    module_version = getattr(module, "__version__", None)
+    if module_version is not None and str(module_version).strip():
+        return str(module_version)
+    try:
+        return package_version(distribution)
+    except PackageNotFoundError:
+        return "unknown"
+
+
 def validate_sumo_tool_versions(sumo_binary: Path, traci: Any, sumolib: Any) -> str:
     result = subprocess.run(
         [str(sumo_binary), "--version"],
@@ -946,8 +958,8 @@ def validate_sumo_tool_versions(sumo_binary: Path, traci: Any, sumolib: Any) -> 
     if match is None:
         raise RuntimeError("Unable to determine the SUMO binary version")
     binary_version = match.group(1)
-    traci_version = str(getattr(traci, "__version__", "unknown"))
-    sumolib_version = str(getattr(sumolib, "__version__", "unknown"))
+    traci_version = _python_tool_version(traci, "traci")
+    sumolib_version = _python_tool_version(sumolib, "sumolib")
     traci_file = getattr(traci, "__file__", None)
     sumolib_file = getattr(sumolib, "__file__", None)
     bundled_tools_match = False

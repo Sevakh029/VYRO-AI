@@ -743,6 +743,12 @@ def test_sumo_binary_and_python_tool_versions_must_match(
             SimpleNamespace(__version__="1.28.0"),
             SimpleNamespace(__version__="1.25.0"),
         )
+    with pytest.raises(RuntimeError, match="SUMO tool version mismatch"):
+        validate_sumo_tool_versions(
+            Path("sumo"),
+            SimpleNamespace(__version__="1.25.0"),
+            SimpleNamespace(__version__="1.28.0"),
+        )
 
     tools = tmp_path / "tools"
     traci_package = tools / "traci"
@@ -765,4 +771,32 @@ def test_sumo_binary_and_python_tool_versions_must_match(
             Path("sumo"),
             SimpleNamespace(__version__="0.0.0"),
             SimpleNamespace(__version__="1.28.0"),
+        )
+
+
+def test_sumo_tool_versions_use_distribution_metadata_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "sim.sumo_mqtt_bridge.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(stdout="Eclipse SUMO sumo 1.28.0\n"),
+    )
+    versions = {"traci": "1.28.0", "sumolib": "1.28.0"}
+    monkeypatch.setattr(
+        "sim.sumo_mqtt_bridge.package_version",
+        lambda distribution: versions[distribution],
+    )
+
+    assert validate_sumo_tool_versions(
+        Path("sumo"),
+        SimpleNamespace(),
+        SimpleNamespace(),
+    ) == "1.28.0"
+
+    versions["traci"] = "1.25.0"
+    with pytest.raises(RuntimeError, match="SUMO tool version mismatch"):
+        validate_sumo_tool_versions(
+            Path("sumo"),
+            SimpleNamespace(),
+            SimpleNamespace(),
         )

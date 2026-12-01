@@ -9,7 +9,7 @@ bundle.
 
 ## Verification commands
 
-- Full Python suite: `python -m pytest -q` — **257 passed, 1 skipped**.
+- Full Python suite: `python -m pytest -q` — **258 passed, 1 skipped**.
   The opt-in single-signal live test was then run against the Compose broker:
   **1 passed**.
 - Python lint: `ruff check backend controller sim scripts` — passed.
@@ -221,7 +221,7 @@ bundle.
   `/api` proxy.
 - **Tests:** `sim/tests/test_sumo_mqtt_control_e2e.py::test_live_sumo_mqtt_command_ack_round_trip`
   is a one-signal round trip, not the five-minute all-signal test.
-- **Executed:** `python -m pytest -q` — 257 passed, one opt-in test skipped;
+- **Executed:** `python -m pytest -q` — 258 passed, one opt-in test skipped;
   separately ran the opt-in test against Compose Mosquitto — 1 passed.
   Final native-process runs are preserved under
   `sim/output/r3-final-60s-simkill40-20261201-173408/`,
@@ -249,8 +249,12 @@ bundle.
 
 ## D03 outstanding items
 
-1. Re-run GitHub Actions after approval; run 46622484264/job 142555547329 still
-   fails on the audited commit with `local Mosquitto exited`.
+1. Re-run GitHub Actions after approval. Latest run 46700526656/job
+   142832450416 failed before integration because CI accessed missing
+   `traci.__version__`; the working-tree fix is not yet remotely verified.
+   The earlier run 46622484264/job 142555547329 failed with `local Mosquitto
+   exited`; no artifact, broker stderr, or exit code is available, so that
+   Linux startup failure remains unresolved.
 2. Resolve heavy-route connectivity/backlog; preserve the `arrival=-1`
    validator fix and rerun unchanged 1.5× demand.
 3. Create issue IDs if required by the plan's issue-tracking criterion.

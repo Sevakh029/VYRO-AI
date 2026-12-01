@@ -8,7 +8,7 @@ run metrics, live per-signal counts, Docker acceptance, and evidence bundle.
 
 ## Verification commands
 
-- `python -m pytest -q` — **257 passed, 1 skipped**; the opt-in single-signal
+- `python -m pytest -q` — **258 passed, 1 skipped**; the opt-in single-signal
   live SUMO/MQTT test was separately run against Compose Mosquitto — **1 passed**.
 - `ruff check backend controller sim scripts` — passed.
 - `python -m pyright sim\headless_runner.py sim\build_comparison_csv.py sim\tripinfo_to_metrics.py`
@@ -194,17 +194,20 @@ history.
   construction, and the workflow step now accurately says 60 seconds.
   Subsequent run 46622484264/job 142555547329 completed all 450 normal
   seed-100 trips on SUMO 1.25.0 with zero teleports/collisions, then failed
-  with `RuntimeError: local Mosquitto exited`. The run contains no broker log
-  or Mosquitto subprocess exit code, so Linux privilege dropping, the
-  mode-600 password file, parent-directory traversal, port conflicts, and
-  configuration compatibility remain unconfirmed causes. The harness now
-  waits for authenticated MQTT readiness and records sanitized broker/path/
-  process diagnostics; CI uploads that evidence on failure, and SUMO/TraCI/
-  sumolib versions are checked for compatibility. On local SUMO 1.28.0,
-  bundled TraCI reports `0.0.0`; its source is accepted only when colocated
-  with matching-version sumolib in the same `tools` directory. CI's 1.25.0
-  Mosquitto exit still lacks stderr and subprocess exit code. The fixes have
-  not been pushed or remotely rerun. No push was made.
+  with `RuntimeError: local Mosquitto exited`. GitHub reports no artifacts for
+  that run, and its job log contains neither broker stderr nor the Mosquitto
+  subprocess exit code; the Linux startup cause remains unconfirmed.
+  Subsequent run 46700526656/job 142832450416, on commit
+  `48d3a57cb148fe9dc7acc0d9be9c30c330d458cc`, passed the Python 3.11, Python
+  3.12, and dashboard jobs, but failed in dependency verification after
+  installing TraCI/sumolib 1.25.0: the bundled `traci` module has no
+  `__version__` attribute. The live integration was skipped.
+  The working-tree fix calls `validate_sumo_tool_versions`; missing module
+  attributes fall back to installed distribution metadata, while binary,
+  module, and distribution versions remain checked for equality. Regression
+  tests cover missing attributes, the existing `0.0.0` bundled-tools
+  placeholder, and genuine version mismatches. This fix has not yet been
+  pushed or remotely verified.
 
 ## P4
 
@@ -267,9 +270,10 @@ history.
   reconciled 2,385/2,385 (2,358 applied, 27 safety-rejected) and 2,376/2,376
   (2,357 applied, 19 safety-rejected), with zero healthy timeouts/publication
   failures and all nine fallbacks. Post-loss failures were persisted with
-  command IDs and terminal statuses. M1 remains incomplete because remote CI
-  run 46622484264 still fails and the heavy-demand/normal-only scope decision
-  remains unresolved; no v0.2 tag was created.
+  command IDs and terminal statuses. M1 remains incomplete: latest CI run
+  46700526656 fails in the version check, the earlier Linux Mosquitto startup
+  failure from run 46622484264 remains unexplained, and the heavy-demand/
+  normal-only scope decision remains unresolved. No v0.2 tag was created.
 
 ## Remaining acceptance blockers
 
@@ -404,6 +408,10 @@ acknowledgment as `unknown`, outside both integration evidence windows.
 Mosquitto and backend were restarted after acceptance and finished healthy;
 the dashboard remained available.
 
-Remote CI remains unverified on these working-tree changes. The independently
-inspected run 46622484264/job 142555547329 is still failed on commit
-`97a2d6a89cc0338b59257d195fc30848ce73f861`; no push or rerun was performed.
+Remote CI remains unverified on the current working-tree fix. Run
+46700526656/job 142832450416 failed on commit
+`48d3a57cb148fe9dc7acc0d9be9c30c330d458cc` before the live integration because
+its version probe assumed `traci.__version__` exists. The earlier run
+46622484264/job 142555547329 failed at local Mosquitto startup on the audited
+baseline; GitHub has no artifact for that run, so its root cause is still
+unknown. No push or rerun of the current fix has occurred.

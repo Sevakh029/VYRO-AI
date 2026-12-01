@@ -57,7 +57,7 @@ jobs:
           SUMO_VERSION="$(sumo --version | sed -n 's/^Eclipse SUMO sumo \([0-9.]*\).*/\1/p' | head -n 1)"
           test -n "$SUMO_VERSION"
           python -m pip install --no-deps "traci==$SUMO_VERSION" "sumolib==$SUMO_VERSION"
-          SUMO_HOME=/usr/share/sumo PYTHONPATH="/usr/share/sumo/tools${PYTHONPATH:+:$PYTHONPATH}" python -c 'import importlib.metadata as m, sys, traci, sumolib; expected=sys.argv[1]; versions=(traci.__version__, sumolib.__version__, m.version("traci"), m.version("sumolib")); print("SUMO/TraCI/sumolib versions:", expected, versions); assert versions == (expected, expected, expected, expected)' "$SUMO_VERSION"
+          SUMO_HOME=/usr/share/sumo PYTHONPATH="/usr/share/sumo/tools${PYTHONPATH:+:$PYTHONPATH}" python -c 'import importlib.metadata as m, shutil, sys, traci, sumolib; from pathlib import Path; from sim.sumo_mqtt_bridge import validate_sumo_tool_versions; expected=sys.argv[1]; binary=validate_sumo_tool_versions(Path(shutil.which("sumo") or "sumo"), traci, sumolib); distributions=(m.version("traci"), m.version("sumolib")); print("SUMO/TraCI/sumolib versions:", binary, distributions); assert binary == expected and distributions == (expected, expected)' "$SUMO_VERSION"
       - name: Run real 60-second all-signal integration with broker kill
         env:
           SUMO_HOME: /usr/share/sumo

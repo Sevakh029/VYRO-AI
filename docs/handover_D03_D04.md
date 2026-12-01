@@ -31,9 +31,14 @@ Remains unresolved:
 
 - the heavy scenario did not drain and is blocked by invalid/no-valid-route
   warnings and backlog;
-- GitHub Actions run `46622484264`, job `142555547329`, still lacks broker
-  stderr/exit-code evidence for `local Mosquitto exited`; no authorized rerun
-  has been made on the working-tree changes;
+- GitHub Actions run `46700526656`, job `142832450416`, passed the Python
+  3.11/3.12 and dashboard jobs but failed before integration because the CI
+  version probe accessed missing `traci.__version__`; the working-tree fix is
+  not yet remotely verified;
+- the earlier run `46622484264`, job `142555547329`, failed with
+  `local Mosquitto exited`. GitHub has no artifact, broker stderr, or
+  subprocess exit code for that run, so the Linux Mosquitto startup cause
+  remains unresolved;
 - formal team approval is still needed before treating normal-only operation as
   an approved scope reduction for the heavy-demand limitation.
 
@@ -89,8 +94,11 @@ heavy-demand/scope decision remain open:
 9. CI compatibility, D03.09–D03.12, experiment provenance, and SQLite event
    timestamps have been remediated and tested; D03/D04 details are in the
    status docs/register. No issue IDs were created.
-10. GitHub Actions run 46622484264/job 142555547329 still fails on the audited
-    baseline commit. No push or remote rerun was performed.
+10. GitHub Actions run 46700526656/job 142832450416 failed during dependency
+    version verification on commit `48d3a57`; the corrected working-tree
+    version check has not been pushed or remotely verified. The older run
+    46622484264/job 142555547329 failed at Mosquitto startup and has no
+    diagnostic artifact, so that separate cause remains unknown.
 11. `TUNING_SEEDS=100–109` and `HELD_OUT_SEEDS=1000–1019`; no held-out seed
    was used.
 
@@ -98,7 +106,7 @@ heavy-demand/scope decision remain open:
 
 | Command | Result |
 |---|---|
-| `python -m pytest -q` | 257 passed, 1 opt-in test skipped; separately ran the opt-in live SUMO/MQTT test against the Compose broker: 1 passed. |
+| `python -m pytest -q` | 258 passed, 1 opt-in test skipped; separately ran the opt-in live SUMO/MQTT test against the Compose broker: 1 passed. |
 | `ruff check backend controller sim scripts` | Passed. |
 | `python -m pyright sim\headless_runner.py sim\build_comparison_csv.py sim\tripinfo_to_metrics.py` | 0 errors. A repository-wide pyright invocation still reports existing errors outside these focused files. |
 | `npm.cmd run lint` in `dashboard/` | Passed. |
@@ -224,15 +232,16 @@ production dependency tree contains no copy. The lockfile resolves 7.1.2, and
 to MVP tuning/evaluation seeds 100–109 and final held-out seeds 1000–1019;
 none of the held-out seeds was used.
 
-GitHub Actions run `46622484264`, job `142555547329`, still has no broker log
-or subprocess exit code in its evidence, so the exact Linux Mosquitto startup
-failure remains unconfirmed. The harness now performs authenticated
-readiness checks and captures sanitized startup diagnostics; remote
-verification still requires an authorized CI rerun. Local SUMO 1.28.0 and
-sumolib 1.28.0 are compatible; bundled TraCI's `0.0.0` placeholder is accepted
-only when both tools share the same SUMO `tools` directory. Docker Compose
-acceptance was later completed locally; the historical WSL blocker is
-documented below as resolved.
+GitHub Actions run `46622484264`, job `142555547329`, has no uploaded artifact,
+broker log, or subprocess exit code; the exact Linux Mosquitto startup failure
+remains unconfirmed. The later run `46700526656`, job `142832450416`, passed
+Python 3.11/3.12 and dashboard but failed before integration because its
+version probe assumed `traci.__version__` exists. The working-tree fix reuses
+the strict bridge validator and distribution metadata fallback, but still
+requires remote verification. Local SUMO 1.28.0 and sumolib 1.28.0 are
+compatible; bundled TraCI's `0.0.0` placeholder is accepted only when both
+tools share the same SUMO `tools` directory. Docker Compose acceptance passed
+locally; neither result resolves the separate remote Mosquitto failure.
 
 ## Historical Round 2 live evidence
 
