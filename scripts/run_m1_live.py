@@ -545,13 +545,13 @@ def _wait_for_dashboard(deadline: float) -> None:
     raise TimeoutError("dashboard development server did not become ready")
 
 
-def _start_policy() -> None:
+def _start_policy(seed: int = 100, policy: str = "vyro") -> None:
     request = urllib.request.Request(
         "http://127.0.0.1:5173/api/scenario",
         data=json.dumps({
-            "name": "normal_seed100",
+            "name": f"normal_seed{seed}",
             "action": "start",
-            "policy": "vyro",
+            "policy": policy,
         }).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -562,13 +562,13 @@ def _start_policy() -> None:
         raise RuntimeError(f"VYRO scenario did not start: {result}")
 
 
-def _stop_policy() -> None:
+def _stop_policy(seed: int = 100, policy: str = "vyro") -> None:
     request = urllib.request.Request(
         "http://127.0.0.1:5173/api/scenario",
         data=json.dumps({
-            "name": "normal_seed100",
+            "name": f"normal_seed{seed}",
             "action": "stop",
-            "policy": "vyro",
+            "policy": policy,
         }).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -975,6 +975,8 @@ def main() -> None:
         action="store_true",
         help="use running Compose Mosquitto/backend/dashboard services",
     )
+    parser.add_argument("--seed", type=int, default=100)
+    parser.add_argument("--policy", choices=("fixed", "vyro"), default="vyro")
     args = parser.parse_args()
     if args.live_seconds < 60 or not 10 <= args.broker_kill_after < args.live_seconds:
         raise ValueError("require live-seconds >= 60 and 10 <= broker-kill-after < live-seconds")
@@ -1198,10 +1200,24 @@ def main() -> None:
             )
         _wait_for_dashboard(time.monotonic() + 40)
 
-        routes = ROOT / "sim" / "output" / "d04_seed100" / "normal_seed100.rou.xml"
+        routes = (
+            ROOT
+            / "sim"
+            / "output"
+            / "d07-normal-routes"
+            / f"normal_seed{args.seed}.rou.xml"
+        )
+        if not routes.is_file():
+            routes = (
+                ROOT
+                / "sim"
+                / "output"
+                / f"d04_seed{args.seed}"
+                / f"normal_seed{args.seed}.rou.xml"
+            )
         if not routes.is_file():
             raise FileNotFoundError(
-                "Generate normal seed 100 routes first with sim/run_demand_scenario.py"
+                f"Generate normal seed {args.seed} routes before running this live harness"
             )
         bridge_command = [
             sys.executable,
@@ -1233,7 +1249,7 @@ def main() -> None:
             stderr=subprocess.STDOUT,
         )
         live_started_at = time.monotonic()
-        _start_policy()
+        _start_policy(seed=args.seed, policy=args.policy)
         policy_started = True
 
         ack_deadline = time.monotonic() + min(90, args.broker_kill_after - 1)
@@ -1298,7 +1314,7 @@ def main() -> None:
             raise TimeoutError("SUMO bridge did not finish its configured live duration")
         if processes["bridge"].returncode != 0:
             raise RuntimeError("SUMO bridge returned a failure; inspect bridge.log")
-        _stop_policy()
+        _stop_policy(seed=args.seed, policy=args.policy)
         policy_started = False
         simulation_time_reached = _last_simulation_time(output / "bridge.log")
         if (
@@ -1421,6 +1437,8 @@ def main() -> None:
 
         summary = {
             "live_seconds": args.live_seconds,
+            "seed": args.seed,
+            "policy": args.policy,
             "docker_services": args.docker_services,
             "wall_clock_elapsed_seconds": round(
                 time.monotonic() - live_started_at,
@@ -1460,7 +1478,7 @@ def main() -> None:
     finally:
         if policy_started:
             try:
-                _stop_policy()
+                _stop_policy(seed=args.seed, policy=args.policy)
             except (OSError, RuntimeError, TimeoutError, urllib.error.URLError) as exc:
                 print(
                     f"ERROR: unable to stop the VYRO scenario during cleanup: {exc}",

@@ -38,6 +38,11 @@ from vyro_controller.state import Action as StateAction
 from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
 
+try:
+    from .phase_timing import elapsed_phase_seconds
+except ImportError:
+    from phase_timing import elapsed_phase_seconds
+
 VEHICLE_STATE_TOPIC = "vyro/v1/vehicle/state"
 INTERSECTION_STATE_TOPIC = "vyro/v1/intersection/state"
 COMMAND_TOPIC = "vyro/v1/controller/command"
@@ -574,6 +579,11 @@ class SumoMqttBridge:
                     signal_id,
                 )
             )
+            if time_in_phase < 0:
+                raise ValueError(
+                    f"negative phase elapsed time for signal {signal_id}: "
+                    f"{time_in_phase}"
+                )
             state = SystemState(
                 intersection_id=signal_id,
                 phase_id=current_phase,
@@ -763,11 +773,7 @@ class SumoMqttBridge:
                     traci.trafficlight.getPhase,
                     signal_id,
                 ),
-                time_in_phase_s=self._traci_query(
-                    "trafficlight.getSpentDuration",
-                    traci.trafficlight.getSpentDuration,
-                    signal_id,
-                ),
+                time_in_phase_s=elapsed_phase_seconds(traci, signal_id),
                 detector_counts=detector_counts,
                 timestamp=current_timestamp,
             )
@@ -812,7 +818,7 @@ class SumoMqttBridge:
             state = IntersectionState(
                 intersection_id=signal_id,
                 phase_id=int(traci.trafficlight.getPhase(signal_id)),
-                time_in_phase_s=float(traci.trafficlight.getSpentDuration(signal_id)),
+                time_in_phase_s=elapsed_phase_seconds(traci, signal_id),
                 detector_counts={
                     lane_id: lane_counts.get(lane_id, 0)
                     for lane_id in controlled_lanes

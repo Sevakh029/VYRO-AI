@@ -18,8 +18,10 @@ from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
 
 try:
+    from .phase_timing import elapsed_phase_seconds
     from .tripinfo_to_metrics import summarize_tripinfo
 except ImportError:
+    from phase_timing import elapsed_phase_seconds
     from tripinfo_to_metrics import summarize_tripinfo
 
 
@@ -163,26 +165,16 @@ def run_headless(
                         raise ValueError(f"lane {lane} is not present in the SUMO network")
 
             for _step in range(end_s):
+                simulation.simulationStep()
                 if policy == "vyro":
                     for record in document:
                         signal_id = record["signal_id"]
                         if signal_id not in simulation.trafficlight.getIDList():
                             continue
                         current = int(simulation.trafficlight.getPhase(signal_id))
-                        duration = float(
-                            simulation.trafficlight.getPhaseDuration(signal_id)
-                        )
-                        next_switch = float(
-                            simulation.trafficlight.getNextSwitch(signal_id)
-                        )
-                        elapsed_in_phase = (
-                            duration
-                            - max(
-                                next_switch - simulation.simulation.getTime(),
-                                0.0,
-                            )
-                            if next_switch > 0
-                            else 0.0
+                        elapsed_in_phase = elapsed_phase_seconds(
+                            simulation,
+                            signal_id,
                         )
                         detector_ids = {
                             detector_id
@@ -212,7 +204,6 @@ def run_headless(
                             simulation.trafficlight.setPhaseDuration(
                                 signal_id, action.hold_s
                             )
-                simulation.simulationStep()
         finally:
             simulation.close()
 
