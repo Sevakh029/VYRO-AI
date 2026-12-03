@@ -32,6 +32,13 @@ emits controller `Action` values only for configured observed phases and
 rechecks each selected phase through the safety layer; an unknown observed phase
 produces no action.
 
+For parsed signal configurations, each green phase has a configurable
+`max_green_s` (default 120 seconds). When the active green reaches that cap and
+another configured green phase has queued demand, the controller rotates to the
+next demanded green in `phase_order`. If no competing phase has demand, it keeps
+the current phase. The selected transition still passes through the configured
+yellow/all-red sequence and minimum-green safety checks.
+
 The v0.2 state schema has all fields needed by `SystemState`, and the controller
 action is translated to the existing command schema, so no message-schema change
 is currently required. A future configuration contract may define signal-phase

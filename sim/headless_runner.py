@@ -7,6 +7,7 @@ import csv
 import hashlib
 import json
 import tempfile
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypedDict
@@ -250,7 +251,7 @@ def run_headless(
 
 def write_metrics(
     output_file: Path,
-    metrics: HeadlessMetrics,
+    metrics: Mapping[str, object],
 ) -> None:
     output_file.parent.mkdir(parents=True, exist_ok=True)
     fields = ("waiting", "timeLoss", "duration", "arrived")

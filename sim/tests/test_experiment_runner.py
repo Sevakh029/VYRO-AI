@@ -1,9 +1,21 @@
 import json
 from pathlib import Path
+from typing import TypedDict, Unpack
 
 import pytest
 
 from sim.experiment_runner import run_experiment, run_experiment_matrix
+
+
+class RunnerArguments(TypedDict):
+    network_file: Path
+    routes_file: Path
+    signals_file: Path
+    policy: str
+    seed: int
+    end_s: int
+    additional_files: Path | None
+    evidence_dir: Path
 
 
 def test_experiment_run_records_reproducible_metadata(tmp_path: Path) -> None:
@@ -13,7 +25,7 @@ def test_experiment_run_records_reproducible_metadata(tmp_path: Path) -> None:
     signals = root / "sim" / "signals.json"
     routes.write_text("<routes />\n", encoding="utf-8")
 
-    def fake_runner(**kwargs: object) -> dict[str, float | int]:
+    def fake_runner(**kwargs: Unpack[RunnerArguments]) -> dict[str, float | int]:
         assert kwargs["policy"] == "fixed"
         assert kwargs["seed"] == 100
         return {
@@ -46,6 +58,46 @@ def test_experiment_run_records_reproducible_metadata(tmp_path: Path) -> None:
     assert json.loads((run_dir / "run.json").read_text(encoding="utf-8")) == record
 
 
+def test_experiment_uses_explicit_measured_fixed_time_plan(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    routes = tmp_path / "normal.rou.xml"
+    additional_files = tmp_path / "measured-webster.add.xml"
+    routes.write_text("<routes />\n", encoding="utf-8")
+    additional_files.write_text("<additional />\n", encoding="utf-8")
+    observed: dict[str, object] = {}
+
+    def fake_runner(**kwargs: Unpack[RunnerArguments]) -> dict[str, float | int]:
+        observed.update(kwargs)
+        return {
+            "waiting": 1.0,
+            "timeLoss": 2.0,
+            "duration": 3.0,
+            "arrived": 4,
+        }
+
+    record = run_experiment(
+        root=root,
+        network_file=root / "sim" / "net" / "yerevan_v0.net.xml",
+        routes_file=routes,
+        signals_file=root / "sim" / "signals.json",
+        policy="fixed",
+        scenario="normal",
+        seed=100,
+        end_s=1800,
+        output_dir=tmp_path / "results",
+        additional_files=additional_files,
+        runner=fake_runner,
+    )
+
+    assert observed["additional_files"] == additional_files
+    assert record["additional_files"] == additional_files.resolve().as_posix()
+    rerun_command = record["rerun_command"]
+    assert isinstance(rerun_command, str)
+    assert "--additional-files" in rerun_command
+
+
 def test_experiment_rejects_seed_outside_mvp_tuning_range(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
     with pytest.raises(ValueError, match="TUNING_SEEDS"):
@@ -74,7 +126,7 @@ def test_experiment_matrix_pairs_same_seed_routes_across_policies(
         )
     calls: list[tuple[str, int, Path]] = []
 
-    def fake_runner(**kwargs: object) -> dict[str, float | int]:
+    def fake_runner(**kwargs: Unpack[RunnerArguments]) -> dict[str, float | int]:
         calls.append(
             (
                 str(kwargs["policy"]),
@@ -140,7 +192,7 @@ def test_experiment_runner_refuses_to_overwrite_existing_run(
 
 
 def test_repeated_fixed_seed_metrics_are_identical(tmp_path: Path) -> None:
-    def fake_runner(**kwargs: object) -> dict[str, float | int]:
+    def fake_runner(**kwargs: Unpack[RunnerArguments]) -> dict[str, float | int]:
         assert kwargs["seed"] == 100
         return {
             "waiting": 12.5,

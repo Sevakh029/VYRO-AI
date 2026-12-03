@@ -310,9 +310,15 @@ def main() -> None:
         type=Path,
         default=Path(__file__).resolve().parents[1] / "backend" / "agent_config.json",
     )
-    parser.add_argument("--seed", type=int, default=None)
+    seed_options = parser.add_mutually_exclusive_group()
+    seed_options.add_argument("--seed", type=int, default=None)
+    seed_options.add_argument(
+        "--no-seed",
+        action="store_true",
+        help="use demand values exactly as provided, ignoring config seed",
+    )
     args = parser.parse_args()
-    seed = load_seed(args.config, args.seed)
+    seed = None if args.no_seed else load_seed(args.config, args.seed)
     write_fixed_time_additional(
         args.network,
         args.demands,

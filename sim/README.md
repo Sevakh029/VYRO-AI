@@ -63,20 +63,59 @@ The checked-in Webster plan for the canonical `sim/net/yerevan_v0.net.xml`
 uses the synthetic placeholder demand records in
 `sim/plans/yerevan_v0_webster_demands.json`. These are for exercising the
 pipeline only; each signal uses 900 veh/h, not measured or calibrated traffic
-flow. The generated plan uses 28 seconds green, 4 seconds yellow, and 5 seconds
-all-red at each signal. Regenerate the plan with:
+flow. To derive measured approach-entry flows from vehicle-state messages
+persisted during a normal run, select the run's UTC start time and 900-second
+demand window:
+
+```powershell
+python sim\webster_demands_from_sqlite.py `
+  --database path\to\vyro_messages.db `
+  --signals sim\signals.json `
+  --start 2026-12-03T10:00:00Z `
+  --duration-s 900 `
+  --output sim\output\normal_webster_demands.json
+```
+
+The script counts valid vehicle-state edge transitions into each configured
+approach edge and converts the count to vehicles per hour. It reads the SQLite
+database read-only. Multiple valid green phases require explicit
+`phase_detectors` edge lists; the tool refuses to spread aggregate signal flow
+across phases. Use the resulting demand file to generate the fixed-time plan:
 
 ```powershell
 python sim\generate_fixed_time_plan.py `
   sim\net\yerevan_v0.net.xml `
-  sim\plans\yerevan_v0_webster_demands.json `
-  sim\plans\yerevan_v0_webster.add.xml
+  sim\output\normal_webster_demands.json `
+  sim\output\normal_webster.add.xml `
+  --no-seed
 ```
 
-Demand generation reads `seed` from `backend/agent_config.json` by default.
-Pass `--seed <integer>` to override the config, or `--config path\to\config.json`
-to choose another JSON config. The seed deterministically varies synthetic
-demand values around their configured baseline.
+The checked-in demand records and generated plan remain synthetic placeholders
+until regenerated from an accessible normal-run database. `--no-seed` keeps
+measured flow values unchanged instead of applying the configured synthetic
+seed variation. Pass the generated plan to the experiment runner explicitly
+to use it as the fixed-time baseline:
+
+```powershell
+python sim\experiment_runner.py `
+  --policy both `
+  --scenario normal `
+  --seeds 100 101 102 `
+  --routes "sim\output\normal_seed{seed}.rou.xml" `
+  --additional-files sim\output\normal_webster.add.xml `
+  --output sim\output\normal-comparison
+```
+
+Replay persisted intersection snapshots through the estimator and controller
+for one signal, writing the decisions to JSON:
+
+```powershell
+python sim\replay_sqlite_snapshots.py `
+  --database path\to\vyro_messages.db `
+  --signals sim\signals.json `
+  --signal 11144080253 `
+  --output sim\output\signal-11144080253-replay.json
+```
 
 Summarize SUMO tripinfo output as a one-row run-level CSV with:
 

@@ -74,6 +74,7 @@ class PressureController:
             return []
 
         scored: list[tuple[float, int]] = []
+        pressure_by_phase: dict[int, float] = {}
         for phase_config in signal.phases:
             if phase_config.kind != "green":
                 continue
@@ -82,6 +83,7 @@ class PressureController:
                 None,
                 phase_config.detector_ids,
             ) * phase_config.weight
+            pressure_by_phase[phase_config.phase] = pressure
             if phase_config.phase != current_phase:
                 pressure -= self.switching_penalty
             scored.append((pressure, phase_config.phase))
@@ -89,6 +91,33 @@ class PressureController:
         if not scored:
             return []
         target = max(scored, key=lambda item: (item[0], -item[1]))[1]
+        current = next(
+            (phase for phase in signal.phases if phase.phase == current_phase),
+            None,
+        )
+        if (
+            current is not None
+            and current.kind == "green"
+            and current.max_green_s is not None
+            and elapsed >= current.max_green_s
+        ):
+            green_order = [
+                phase_id
+                for phase_id in signal.phase_order
+                if phase_id in pressure_by_phase
+            ]
+            green_order.extend(
+                phase_id
+                for phase_id in pressure_by_phase
+                if phase_id not in green_order
+            )
+            current_index = green_order.index(current_phase)
+            target = current_phase
+            for offset in range(1, len(green_order)):
+                candidate = green_order[(current_index + offset) % len(green_order)]
+                if pressure_by_phase[candidate] > 0:
+                    target = candidate
+                    break
         target = apply_safety(signal, target, current_phase, elapsed)
 
         phase = next(config for config in signal.phases if config.phase == target)

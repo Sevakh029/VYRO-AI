@@ -1,5 +1,6 @@
 import json
 import shutil
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from sim.generate_fixed_time_plan import (
     build_fixed_time_additional,
     load_phase_demands,
     load_seed,
+    main,
     required_phase_keys,
     write_fixed_time_additional,
 )
@@ -263,6 +265,42 @@ def test_load_seed_prefers_cli_over_config(tmp_path: Path) -> None:
 
     assert load_seed(config_file, cli_seed=101) == 101
     assert load_seed(config_file, cli_seed=None) == 100
+
+
+def test_no_seed_preserves_measured_demand_even_when_config_has_seed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps({"seed": 100}), encoding="utf-8")
+    captured: dict[str, object] = {}
+
+    def capture_write(
+        _network: Path,
+        _demands: Path,
+        _output: Path,
+        **kwargs: object,
+    ) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr("sim.generate_fixed_time_plan.write_fixed_time_additional", capture_write)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "generate_fixed_time_plan",
+            str(CANONICAL_NETWORK_FILE),
+            str(CANONICAL_DEMAND_FILE),
+            str(tmp_path / "plan.add.xml"),
+            "--config",
+            str(config_file),
+            "--no-seed",
+        ],
+    )
+
+    main()
+
+    assert captured["seed"] is None
 
 
 def test_canonical_webster_programs_load_and_run_in_sumo() -> None:

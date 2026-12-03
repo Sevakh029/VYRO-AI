@@ -43,6 +43,7 @@ class PhaseConfig:
     weight: float = 1.0
     allowed_next: tuple[int, ...] | None = None
     kind: str = "green"
+    max_green_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -128,13 +129,23 @@ def parse_signals_config(raw: Mapping[str, Any]) -> dict[str, SignalConfig]:
                 else None
             )
             max_wait = phase_raw.get("max_wait_s")
+            kind = str(phase_raw.get("kind", "green"))
+            max_green = phase_raw.get("max_green_s", 120.0 if kind == "green" else None)
+            max_green_s = (
+                None
+                if max_green is None
+                else _number(max_green, "max_green_s", positive=True)
+            )
+            min_green_s = _number(
+                phase_raw.get("min_green_s", phase_raw.get("min_green", 0)),
+                "min_green_s",
+            )
+            if max_green_s is not None and max_green_s < min_green_s:
+                raise ValueError("max_green_s must be greater than or equal to min_green_s")
             phases.append(
                 PhaseConfig(
                     phase=phase,
-                    min_green_s=_number(
-                        phase_raw.get("min_green_s", phase_raw.get("min_green", 0)),
-                        "min_green_s",
-                    ),
+                    min_green_s=min_green_s,
                     yellow_s=_number(
                         phase_raw.get("yellow_s", phase_raw.get("yellow", 0)),
                         "yellow_s",
@@ -151,7 +162,8 @@ def parse_signals_config(raw: Mapping[str, Any]) -> dict[str, SignalConfig]:
                     detector_ids=detector_ids,
                     weight=_number(phase_raw.get("weight", 1), "weight", positive=True),
                     allowed_next=allowed_next,
-                    kind=str(phase_raw.get("kind", "green")),
+                    kind=kind,
+                    max_green_s=max_green_s,
                 )
             )
 

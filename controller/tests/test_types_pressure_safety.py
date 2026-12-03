@@ -1,3 +1,4 @@
+import pytest
 from vyro_controller.pressure import PressureController, weighted_queue_pressure
 from vyro_controller.safety import (
     can_switch,
@@ -61,3 +62,32 @@ def test_safety_blocks_switch_before_minimum_green() -> None:
     assert can_switch(signal, 0, 1, 20) is True
     assert yellow_all_red(signal, 0, 1) == (3.0, 2.0)
     assert max_wait_exceeded(30, 30) is True
+
+
+def test_green_maximum_defaults_to_120_seconds_and_cannot_underflow_minimum() -> None:
+    config = parse_signals_config(
+        {
+            "signal-1": {
+                "phases": {
+                    "0": {"kind": "green", "min_green_s": 10},
+                    "1": {"kind": "yellow"},
+                }
+            }
+        }
+    )["signal-1"]
+
+    assert config.phases[0].max_green_s == 120
+    with pytest.raises(ValueError, match="greater than or equal to min_green_s"):
+        parse_signals_config(
+            {
+                "signal-1": {
+                    "phases": {
+                        "0": {
+                            "kind": "green",
+                            "min_green_s": 20,
+                            "max_green_s": 10,
+                        }
+                    }
+                }
+            }
+        )
