@@ -24,8 +24,6 @@ cp .env.example .env
 ```
 
 Set a non-placeholder `MQTT_USERNAME` and `MQTT_PASSWORD` in `.env`.
-Host-side tools connect to the Compose broker at `127.0.0.1:1884`; the
-backend uses the internal container address and port 1883.
 `pyproject.toml` is the source of truth for Python dependencies.
 The broker creates its password file once in the persistent `mosquitto-data`
 volume. To rotate credentials, stop the stack and recreate that volume after
@@ -130,23 +128,6 @@ Public schemas use `schema_version: "0.2"` for the current additive v0.2 set.
 The SQLite message log is stored at `VYRO_SQLITE_DB_PATH`; Docker uses
 `/app/data/vyro_messages.db`.
 
-## MVP demo scripts
-
-After configuring `.env` and `SUMO_HOME`, start the Docker services:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start_mvp.ps1
-```
-
-The start script launches the Docker broker/backend, generates the normal
-synthetic route file, starts the SUMO bridge and starts the dashboard. Verify
-the process independently with:
-
-```powershell
-python scripts\smoke_mvp.py
-python scripts\archive_results.py results\mvp
-```
-
 ## Dashboard
 
 ```bash
@@ -169,3 +150,5 @@ No real SUMO results are committed. See [sim/README.md](sim/README.md) and
 The installed SUMO example has been smoke-tested headlessly. Candidate network
 screening is reproducible with `python sim/rank_nets.py`; it overwrites
 `sim/area_report.md` from the checked-in network files.
+
+ 
