@@ -26,6 +26,7 @@ class SignalSafety:
     yellow_phase: int
     all_red_phase: int
     max_wait_s: float
+    max_green_s: float = 120.0
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,7 @@ def signal_safety_from_dict(raw: Mapping[str, object]) -> SignalSafety:
     yellow_phase = raw.get("yellow_phase")
     all_red_phase = raw.get("all_red_phase")
     max_wait = raw.get("max_wait_s")
+    max_green = raw.get("max_green_s", 120.0)
     if isinstance(yellow_phase, bool) or not isinstance(yellow_phase, int):
         raise ValueError(f"signal {signal_id} has an invalid yellow phase")
     if isinstance(all_red_phase, bool) or not isinstance(all_red_phase, int):
@@ -106,6 +108,13 @@ def signal_safety_from_dict(raw: Mapping[str, object]) -> SignalSafety:
         or max_wait <= 0
     ):
         raise ValueError(f"signal {signal_id} has an invalid max_wait_s")
+    if (
+        isinstance(max_green, bool)
+        or not isinstance(max_green, (int, float))
+        or not math.isfinite(max_green)
+        or max_green <= 0
+    ):
+        raise ValueError(f"signal {signal_id} has an invalid max_green_s")
     phases_by_id = {phase.phase: phase for phase in phases}
     if (
         yellow_phase not in phases_by_id
@@ -125,6 +134,7 @@ def signal_safety_from_dict(raw: Mapping[str, object]) -> SignalSafety:
         yellow_phase,
         all_red_phase,
         float(max_wait),
+        float(max_green),
     )
 
 
@@ -143,8 +153,8 @@ def validate_action(
     if current is None:
         return SafetyDecision(False, "current phase is not configured for this signal")
     if action.phase_id == state.phase_id:
-        if target.kind == "green" and state.time_in_phase_s > config.max_wait_s:
-            return SafetyDecision(False, "maximum waiting constraint exceeded")
+        if target.kind == "green" and state.time_in_phase_s >= config.max_green_s:
+            return SafetyDecision(False, "maximum green duration exceeded")
         return SafetyDecision(True, "hold current phase")
     if current.allowed_next is not None:
         if action.phase_id not in current.allowed_next:

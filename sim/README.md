@@ -130,6 +130,25 @@ started. MQTT connection attempts are asynchronous, so SUMO continues on its
 fixed-time programs if the broker is stopped or unavailable; a later reconnect
 resumes command reception.
 
+The backend runs the configured controller for its controlled signal set,
+records each decision with per-green-phase pressure, and broadcasts it to the
+dashboard over WebSocket with event topic `vyro/v1/controller/decision`. This
+is not an MQTT publication. The controller tracks queued wait
+per green phase and initiates the configured yellow/all-red sequence when a
+phase reaches its 120-second default maximum green. The live configuration
+adapter accepts per-signal `max_wait_s` and `max_green_s` overrides.
+
+Replay persisted, valid intersection snapshots for one configured signal
+through the estimator and controller without starting SUMO or MQTT:
+
+```powershell
+python sim\replay_sqlite_snapshots.py path\to\backend.sqlite signal-id `
+  --output sim\output\replay.jsonl
+```
+
+The replay reads `received_messages` in recorded order, skips invalid and
+other-signal rows, and emits one JSONL record per replayed snapshot.
+
 ```powershell
 $env:SUMO_HOME = "C:\Program Files (x86)\SUMO"
 python sim\sumo_mqtt_bridge.py `

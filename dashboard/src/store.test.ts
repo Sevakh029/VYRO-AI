@@ -118,6 +118,49 @@ describe("dashboard store", () => {
     expect(store.metrics?.value.vehicle_count).toBe(2);
   });
 
+  it("retains a bounded live metrics history and the latest controller decision", () => {
+    let store = createInitialDashboardStore();
+    for (let index = 0; index < 65; index += 1) {
+      store = dashboardStoreReducer(store, {
+        type: "message",
+        value: {
+          topic: "vyro/v1/metrics/snapshot",
+          schema_version: "0.2",
+          vehicle_count: index,
+          mean_speed_mps: index / 10,
+          stopped_vehicle_count: index % 4,
+          mean_waiting_time_s: index,
+          timestamp: new Date(receivedAt + index * 1000).toISOString(),
+        },
+        receivedAt: receivedAt + index * 1000,
+      });
+    }
+    store = dashboardStoreReducer(store, {
+      type: "message",
+      value: {
+        topic: "vyro/v1/controller/decision",
+        schema_version: "0.2",
+        signal_id: "signal-1",
+        state_phase: 0,
+        time_in_phase_s: 12,
+        pressure_per_phase: { "0": 2, "2": 5 },
+        decisions: [
+          {
+            action: { phase_id: 2, hold_s: 15, reason: "queue_pressure" },
+            safety: "pending",
+          },
+        ],
+        timestamp: "2026-11-24T12:01:05Z",
+        ts_utc: "2026-11-24T12:01:05Z",
+      },
+      receivedAt: receivedAt + 65_000,
+    });
+
+    expect(store.metricsHistory).toHaveLength(60);
+    expect(store.metricsHistory[0].value.vehicle_count).toBe(5);
+    expect(store.decisions["signal-1"].value.pressure_per_phase["2"]).toBe(5);
+  });
+
   it("removes mock intersections and ignores later mocks after live data arrives", () => {
     let store = dashboardStoreReducer(createInitialDashboardStore(), {
       type: "message",

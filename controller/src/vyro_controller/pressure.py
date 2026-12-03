@@ -1,6 +1,8 @@
 """Pressure-based phase selection for mock and live aggregated states."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 from vyro_controller.safety import apply_safety
@@ -47,36 +49,122 @@ class PressureController:
         self.signals = dict(signals or {})
         self.switching_penalty = switching_penalty
 
-    def _state_values(self, state: Any) -> tuple[str, int, float, Mapping[str, int]]:
+    def _state_values(
+        self,
+        state: Any,
+    ) -> tuple[str, int, float, Mapping[str, int], Mapping[int, float]]:
         if isinstance(state, SystemState):
             return (
                 state.intersection_id,
                 state.phase_id,
                 state.time_in_phase_s,
                 state.detector_counts,
+                state.phase_wait_s,
             )
         if isinstance(state, Mapping):
             signal_id = str(state.get("signal_id", state.get("intersection_id", "")))
             phase = int(state.get("phase", state.get("phase_id", 0)))
             elapsed = float(state.get("time_in_phase_s", state.get("elapsed_s", 0)))
             counts = state.get("detector_counts", state.get("queues", {}))
+            phase_waits = state.get("phase_wait_s", {})
             if not isinstance(counts, Mapping):
                 raise ValueError("detector_counts/queues must be a mapping")
-            return signal_id, phase, elapsed, counts
+            if not isinstance(phase_waits, Mapping):
+                raise ValueError("phase_wait_s must be a mapping")
+            return signal_id, phase, elapsed, counts, phase_waits
         raise ValueError("state must be a SystemState or mapping")
 
     def decide(self, state: Any) -> list[Action]:
-        signal_id, current_phase, elapsed, counts = self._state_values(state)
+        signal_id, current_phase, elapsed, counts, phase_waits = self._state_values(state)
         signal = self.signals.get(signal_id)
         if signal is None:
             return []
         if not any(phase.phase == current_phase for phase in signal.phases):
             return []
 
+        current = next(
+            phase for phase in signal.phases if phase.phase == current_phase
+        )
+        green_phases = [
+            phase for phase in signal.phases if phase.kind == "green"
+        ]
+        if current.kind == "green":
+            if (
+                current.max_green_s is not None
+                and elapsed >= current.max_green_s
+            ):
+                clearance = next(
+                    (
+                        phase_id
+                        for phase_id in (current.allowed_next or ())
+                        if next(
+                            phase for phase in signal.phases
+                            if phase.phase == phase_id
+                        ).kind != "green"
+                    ),
+                    None,
+                )
+                if clearance is not None:
+                    phase = next(
+                        phase for phase in signal.phases
+                        if phase.phase == clearance
+                    )
+                    return [
+                        Action(
+                            signal_id=signal_id,
+                            phase=clearance,
+                            hold_s=max(phase.min_green_s, 0.001),
+                            reason="max_green_cap",
+                        )
+                    ]
+
+            starved = [
+                phase
+                for phase in green_phases
+                if phase.phase != current_phase
+                and phase.max_wait_s is not None
+                and float(phase_waits.get(phase.phase, 0.0)) >= phase.max_wait_s
+                and weighted_queue_pressure(
+                    counts,
+                    None,
+                    phase.detector_ids,
+                ) > 0
+            ]
+            if starved:
+                target = max(
+                    starved,
+                    key=lambda phase: (
+                        weighted_queue_pressure(
+                            counts,
+                            None,
+                            phase.detector_ids,
+                        )
+                        * phase.weight,
+                        -phase.phase,
+                    ),
+                )
+                safe_target = apply_safety(
+                    signal,
+                    target.phase,
+                    current_phase,
+                    elapsed,
+                )
+                phase = next(
+                    phase for phase in signal.phases
+                    if phase.phase == safe_target
+                )
+                return [
+                    Action(
+                        signal_id=signal_id,
+                        phase=safe_target,
+                        hold_s=max(phase.min_green_s, 0.001),
+                        reason="starvation_protection",
+                    )
+                ]
+
+
         scored: list[tuple[float, int]] = []
-        for phase_config in signal.phases:
-            if phase_config.kind != "green":
-                continue
+        for phase_config in green_phases:
             pressure = weighted_queue_pressure(
                 counts,
                 None,
@@ -105,3 +193,43 @@ class PressureController:
                 reason=reason,
             )
         ]
+
+
+class PhaseWaitTracker:
+    """Accumulate detector-backed wait time for green phases not being served."""
+
+    def __init__(self, max_elapsed_s: float = 5.0) -> None:
+        if max_elapsed_s <= 0:
+            raise ValueError("max_elapsed_s must be positive")
+        self.max_elapsed_s = max_elapsed_s
+        self._last_seen: dict[str, datetime] = {}
+        self._waits: dict[str, dict[int, float]] = {}
+
+    def update(self, state: SystemState, signal: SignalConfig) -> SystemState:
+        previous = self._last_seen.get(state.intersection_id)
+        elapsed = (
+            0.0
+            if previous is None
+            else min(
+                max((state.timestamp - previous).total_seconds(), 0.0),
+                self.max_elapsed_s,
+            )
+        )
+        waits = self._waits.setdefault(
+            state.intersection_id,
+            {phase.phase: 0.0 for phase in signal.phases if phase.kind == "green"},
+        )
+        for phase in signal.phases:
+            if phase.kind != "green":
+                continue
+            queued = weighted_queue_pressure(
+                state.detector_counts,
+                None,
+                phase.detector_ids,
+            )
+            if phase.phase == state.phase_id or queued <= 0:
+                waits[phase.phase] = 0.0
+            else:
+                waits[phase.phase] = waits.get(phase.phase, 0.0) + elapsed
+        self._last_seen[state.intersection_id] = state.timestamp
+        return replace(state, phase_wait_s=dict(waits))

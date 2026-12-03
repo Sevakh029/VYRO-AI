@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 from vyro_controller import parse_signals_config
 from vyro_controller.decide import decide
-from vyro_controller.pressure import PressureController
+from vyro_controller.pressure import PhaseWaitTracker, PressureController
 from vyro_controller.state import SystemState
 from vyro_controller.types import Action
 
@@ -87,3 +87,142 @@ def test_phase_pressure_uses_only_relevant_approach_detectors() -> None:
 
     assert len(actions) == 1
     assert actions[0].phase == 0
+
+
+def test_max_green_cap_starts_configured_clearance_sequence() -> None:
+    config = parse_signals_config(
+        {
+            "signals": {
+                "signal-1": {
+                    "phases": {
+                        "0": {
+                            "kind": "green",
+                            "min_green_s": 10,
+                            "max_green_s": 120,
+                            "detectors": ["north"],
+                            "allowed_next": [1],
+                        },
+                        "1": {
+                            "kind": "yellow",
+                            "min_green_s": 4,
+                            "allowed_next": [2],
+                        },
+                        "2": {
+                            "kind": "all_red",
+                            "min_green_s": 2,
+                            "allowed_next": [0],
+                        },
+                    }
+                }
+            }
+        }
+    )["signal-1"]
+    state = SystemState("signal-1", 0, 120, {"north": 4}, TIMESTAMP)
+
+    actions = decide(state, config)
+
+    assert len(actions) == 1
+    assert actions[0].phase == 1
+    assert actions[0].reason == "max_green_cap"
+    assert actions[0].hold_s == 4
+
+
+def test_waiting_alternative_gets_clearance_when_starvation_limit_is_reached() -> None:
+    config = parse_signals_config(
+        {
+            "signals": {
+                "signal-1": {
+                    "phases": {
+                        "0": {
+                            "kind": "green",
+                            "min_green_s": 10,
+                            "max_green_s": 120,
+                            "detectors": ["north"],
+                            "allowed_next": [1],
+                        },
+                        "1": {
+                            "kind": "yellow",
+                            "min_green_s": 4,
+                            "allowed_next": [2],
+                        },
+                        "2": {
+                            "kind": "all_red",
+                            "min_green_s": 2,
+                            "allowed_next": [3],
+                        },
+                        "3": {
+                            "kind": "green",
+                            "min_green_s": 10,
+                            "max_wait_s": 30,
+                            "max_green_s": 120,
+                            "detectors": ["east"],
+                            "allowed_next": [4],
+                        },
+                        "4": {
+                            "kind": "yellow",
+                            "min_green_s": 4,
+                            "allowed_next": [5],
+                        },
+                        "5": {
+                            "kind": "all_red",
+                            "min_green_s": 2,
+                            "allowed_next": [0],
+                        },
+                    }
+                }
+            }
+        }
+    )["signal-1"]
+    state = SystemState(
+        "signal-1",
+        0,
+        30,
+        {"north": 20, "east": 1},
+        TIMESTAMP,
+        phase_wait_s={3: 30},
+    )
+
+    actions = decide(state, config)
+
+    assert len(actions) == 1
+    assert actions[0].phase == 1
+    assert actions[0].reason == "starvation_protection"
+
+
+def test_phase_wait_tracker_ages_queued_unserved_green_phases() -> None:
+    config = parse_signals_config(
+        {
+            "signals": {
+                "signal-1": {
+                    "phases": {
+                        "0": {
+                            "kind": "green",
+                            "min_green_s": 10,
+                            "detectors": ["north"],
+                        },
+                        "1": {
+                            "kind": "green",
+                            "min_green_s": 10,
+                            "max_wait_s": 30,
+                            "detectors": ["east"],
+                        },
+                    }
+                }
+            }
+        }
+    )["signal-1"]
+    tracker = PhaseWaitTracker(max_elapsed_s=30)
+    first = SystemState(
+        "signal-1", 0, 10, {"north": 1, "east": 2}, TIMESTAMP
+    )
+    second = SystemState(
+        "signal-1",
+        0,
+        40,
+        {"north": 1, "east": 2},
+        TIMESTAMP.replace(second=30),
+    )
+
+    assert tracker.update(first, config).phase_wait_s == {0: 0.0, 1: 0.0}
+    aged = tracker.update(second, config)
+    assert aged.phase_wait_s == {0: 0.0, 1: 30.0}

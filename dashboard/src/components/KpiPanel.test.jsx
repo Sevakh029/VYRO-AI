@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import KpiPanel from './KpiPanel'
-import { createInitialDashboardStore } from '../store'
+import { createInitialDashboardStore, dashboardStoreReducer } from '../store'
 import { STALE_THRESHOLD_MS } from '../types'
 
 afterEach(() => {
@@ -49,5 +49,35 @@ describe('KpiPanel', () => {
     expect(screen.getAllByText('–')).toHaveLength(3)
     expect(screen.getAllByText('No data')).toHaveLength(3)
     expect(document.body.textContent).not.toContain('NaN')
+  })
+
+  it('plots stopped-vehicle and mean-speed trends from metrics snapshots', () => {
+    let store = createInitialDashboardStore()
+    for (const [index, speed] of [4, 8].entries()) {
+      store = dashboardStoreReducer(store, {
+        type: 'message',
+        receivedAt: Date.parse('2026-11-24T12:00:00Z') + index * 1000,
+        value: {
+          topic: 'vyro/v1/metrics/snapshot',
+          schema_version: '0.2',
+          vehicle_count: 10,
+          mean_speed_mps: speed,
+          stopped_vehicle_count: 3 - index,
+          mean_waiting_time_s: 5,
+          timestamp: new Date(
+            Date.parse('2026-11-24T12:00:00Z') + index * 1000,
+          ).toISOString(),
+        },
+      })
+    }
+
+    renderPanel(store)
+
+    expect(
+      screen.getByRole('img', {
+        name: 'Stopped-vehicle queue proxy and mean-speed trend',
+      }),
+    ).toBeTruthy()
+    expect(screen.getByText('Stopped vehicles (queue proxy)')).toBeTruthy()
   })
 })

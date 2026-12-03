@@ -1,20 +1,28 @@
 import type { TrackedItem } from "../store";
-import type { AckMessage, CommandMessage, IntersectionState } from "../types";
+import type {
+  AckMessage,
+  CommandMessage,
+  ControllerDecision,
+  IntersectionState,
+} from "../types";
 import { isCommandLifecycleStatus, STALE_THRESHOLD_MS } from "../types";
 
 interface PerSignalPanelProps {
   intersections: Record<string, TrackedItem<IntersectionState>>;
   history: TrackedItem<CommandMessage | AckMessage>[];
+  decisions?: Record<string, TrackedItem<ControllerDecision>>;
   now?: number;
 }
 
 export function PerSignalPanel({
   intersections,
   history,
+  decisions = {},
   now = Date.now(),
 }: PerSignalPanelProps) {
   const signalIds = [...new Set([
     ...Object.keys(intersections),
+    ...Object.keys(decisions),
     ...history
       .map((item) => item.value)
       .filter((value) => "signal_id" in value)
@@ -59,6 +67,14 @@ export function PerSignalPanel({
               )
               .sort((left, right) => right.lastUpdated - left.lastUpdated)[0]
               : undefined;
+            const latestDecision = decisions[signalId]?.value;
+            const latestDecisionAction = latestDecision?.decisions.at(-1)?.action;
+            const decisionPhase =
+              latestDecisionAction?.phase_id ?? latestDecisionAction?.phase;
+            const phasePressure =
+              decisionPhase === undefined
+                ? null
+                : latestDecision?.pressure_per_phase[String(decisionPhase)];
             const commandIsStale =
               latestCommandItem !== undefined &&
               latestCommandItem.stale;
@@ -124,6 +140,14 @@ export function PerSignalPanel({
                     {latestCommand && "phase" in latestCommand
                       ? `Phase ${latestCommand.phase}`
                       : "None"}
+                  </dd>
+                  <dt>Why this phase?</dt>
+                  <dd>{latestDecisionAction?.reason ?? "No decision data"}</dd>
+                  <dt>Phase pressure</dt>
+                  <dd>
+                    {typeof phasePressure === "number"
+                      ? phasePressure.toFixed(1)
+                      : "—"}
                   </dd>
                   <dt>Acknowledgement</dt>
                   <dd>{acknowledgement}</dd>

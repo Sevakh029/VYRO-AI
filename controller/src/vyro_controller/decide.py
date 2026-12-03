@@ -25,6 +25,18 @@ def _as_system_state(state: SystemState | Mapping[str, Any]) -> SystemState:
         if not isinstance(approach_id, str) or type(count) is not int:
             raise ValueError("detector counts must map string IDs to integers")
         counts[approach_id] = count
+    raw_phase_waits = state.get("phase_wait_s", {})
+    if not isinstance(raw_phase_waits, Mapping):
+        raise ValueError("phase_wait_s must be a mapping")
+    phase_waits: dict[int, float] = {}
+    for phase, wait_s in raw_phase_waits.items():
+        try:
+            phase_id = int(phase)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("phase_wait_s keys must be phase identifiers") from exc
+        if isinstance(wait_s, bool) or not isinstance(wait_s, (int, float)):
+            raise ValueError("phase_wait_s values must be numeric")
+        phase_waits[phase_id] = float(wait_s)
 
     return SystemState(
         intersection_id=state.get("signal_id", state.get("intersection_id", "")),
@@ -35,6 +47,7 @@ def _as_system_state(state: SystemState | Mapping[str, Any]) -> SystemState:
         detector_counts=counts,
         timestamp=timestamp,
         schema_version=state.get("schema_version", "0.2"),
+        phase_wait_s=phase_waits,
     )
 
 

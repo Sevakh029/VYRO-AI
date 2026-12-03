@@ -183,6 +183,7 @@ def test_default_controller_runs_real_decide_for_one_configured_signal(monkeypat
     )
     publisher = FakePublisher()
     logged = []
+    broadcast = []
     config = signal_safety_from_dict(
         {
             "signal_id": "signal-1",
@@ -222,6 +223,7 @@ def test_default_controller_runs_real_decide_for_one_configured_signal(monkeypat
         publisher,
         signal_configs={"signal-1": config},
         decision_logger=logged.append,
+        decision_callback=broadcast.append,
         controlled_signal_ids=("signal-1",),
     )
 
@@ -234,6 +236,8 @@ def test_default_controller_runs_real_decide_for_one_configured_signal(monkeypat
     assert len(logged) == 1
     assert logged[0]["pressure_per_phase"] == {"0": 9.0, "1": 9.0}
     assert logged[0]["decisions"][0]["action"]["phase_id"] == 2
+    assert broadcast[0]["pressure_per_phase"] == logged[0]["pressure_per_phase"]
+    assert broadcast[0]["decisions"][0]["action"]["phase_id"] == 2
 
 
 def test_logged_pressure_is_phase_specific_not_total_aggregate() -> None:

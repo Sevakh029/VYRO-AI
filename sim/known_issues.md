@@ -19,3 +19,10 @@ Observed with the seeded 15-minute normal-demand run (`--seed 23`, SUMO 1.28.0):
 - This verifies the selected seed and synthetic demand profile only. It does
   not establish real-world traffic volumes, network-wide connectivity, or
   deadlock-free behavior for every seed.
+
+The 1.5x heavy profile remains unresolved. The recorded seed-100 run loaded
+676 trips but inserted only 512 by the 1,800-second horizon; 398 were still
+running, 164 were waiting, and only 114 had ended. The run reported zero
+teleports and collisions, but it did not drain and must not be treated as a
+pass. Keep the 1.5x demand unchanged while repairing the route/network issue,
+then rerun the full scenario with the completion validator.

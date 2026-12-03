@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from vyro_controller.decide import decide
+from vyro_controller.pressure import PhaseWaitTracker
 from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
 
@@ -148,6 +149,7 @@ def run_headless(
         try:
             document = json.loads(signals_file.read_text(encoding="utf-8"))
             config = adapt_sumo_signal_records(document)[0]
+            phase_wait_tracker = PhaseWaitTracker(max_elapsed_s=1.0)
             for record in document:
                 signal_id = record["signal_id"]
                 detector_ids = {
@@ -197,8 +199,12 @@ def run_headless(
                             phase_id=current,
                             time_in_phase_s=max(elapsed_in_phase, 0.0),
                             detector_counts=counts,
-                            timestamp=datetime.now(UTC),
+                            timestamp=datetime.fromtimestamp(
+                                simulation.simulation.getTime(),
+                                UTC,
+                            ),
                         )
+                        state = phase_wait_tracker.update(state, config[signal_id])
                         for action in decide(state, config):
                             if action.phase != current:
                                 simulation.trafficlight.setPhase(signal_id, action.phase)

@@ -62,6 +62,17 @@ orchestrator = BackendOrchestrator(
         str(__import__("pathlib").Path(__file__).resolve().parents[3] / "sim" / "signals.json"),
     ),
     decision_logger=sqlite_message_logger.log_decision_async,
+    decision_callback=lambda decision: mqtt_message_handler.broadcast_status(
+        {
+            **decision,
+            "schema_version": "0.2",
+            "topic": "vyro/v1/controller/decision",
+            "ts_utc": (
+                str(decision["timestamp"])
+                .replace("+00:00", "Z")
+            ),
+        }
+    ),
 )
 
 

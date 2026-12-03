@@ -67,6 +67,47 @@ describe("PerSignalPanel", () => {
     expect(screen.getByText("Applied")).toBeTruthy();
   });
 
+  it("shows the latest controller reason and selected-phase pressure", () => {
+    const timestamp = "2026-12-03T10:00:00Z";
+    render(
+      <PerSignalPanel
+        now={Date.parse(timestamp)}
+        intersections={{}}
+        history={[]}
+        decisions={{
+          "signal-1": {
+            value: {
+              topic: "vyro/v1/controller/decision",
+              schema_version: "0.2",
+              signal_id: "signal-1",
+              state_phase: 0,
+              time_in_phase_s: 30,
+              pressure_per_phase: { "0": 1, "2": 7 },
+              decisions: [
+                {
+                  action: {
+                    phase_id: 2,
+                    hold_s: 15,
+                    reason: "starvation_protection",
+                  },
+                  safety: "pending",
+                },
+              ],
+              timestamp,
+              ts_utc: timestamp,
+            },
+            lastUpdated: Date.parse(timestamp),
+            stale: false,
+            source: "live",
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("starvation_protection")).toBeTruthy();
+    expect(screen.getByText("7.0")).toBeTruthy();
+  });
+
   it("does not match an older acknowledgement to the latest pending command", () => {
     const first = "2026-12-01T10:00:00Z";
     const second = "2026-12-01T10:00:05Z";

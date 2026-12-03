@@ -69,3 +69,16 @@ def test_direct_green_change_requires_clearance() -> None:
 
     direct = validate_action(Action("signal-1", 0, "change", TIMESTAMP), state, config())
     assert direct.accepted
+
+
+def test_green_hold_is_rejected_at_maximum_green_cap() -> None:
+    state = SystemState("signal-1", 0, 120, {}, TIMESTAMP)
+
+    decision = validate_action(
+        Action("signal-1", 0, "hold", TIMESTAMP),
+        state,
+        config(),
+    )
+
+    assert not decision.accepted
+    assert decision.reason == "maximum green duration exceeded"

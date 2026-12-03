@@ -99,6 +99,36 @@ describe("WebSocket message validation", () => {
     });
   });
 
+  it("accepts pressure-bearing controller decision broadcasts", () => {
+    expect(
+      parseTopicMessage({
+        topic: "vyro/v1/controller/decision",
+        schema_version: "0.2",
+        signal_id: "signal-1",
+        state_phase: 2,
+        time_in_phase_s: 15,
+        phase_wait_s: { "1": 24 },
+        pressure_per_phase: { "2": 1, "4": 8 },
+        decisions: [
+          {
+            action: {
+              phase_id: 4,
+              hold_s: 15,
+              reason: "starvation_protection",
+            },
+            safety: "pending",
+          },
+        ],
+        timestamp: "2026-12-03T12:00:00Z",
+        ts_utc: "2026-12-03T12:00:00Z",
+      }),
+    ).toMatchObject({
+      topic: "vyro/v1/controller/decision",
+      signal_id: "signal-1",
+      pressure_per_phase: { "4": 8 },
+    });
+  });
+
   it("rejects malformed known messages and unsupported topics", () => {
     expect(parseTopicMessage({ ...vehicleMessage, speed_mps: "fast" })).toBeNull();
     expect(parseTopicMessage({ ...vehicleMessage, topic: "vyro/v1/unknown" })).toBeNull();

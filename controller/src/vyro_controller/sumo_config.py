@@ -119,6 +119,8 @@ def adapt_sumo_signal_records(
                 "yellow_s": duration_s if kind == "yellow" else 0.0,
                 "all_red_s": duration_s if kind == "all_red" else 0.0,
                 "detectors": detectors,
+                "max_wait_s": record.get("max_wait_s", 120.0),
+                "max_green_s": record.get("max_green_s", 120.0),
             }
 
         if not green_indices or not yellow_indices or not all_red_indices:
@@ -173,7 +175,8 @@ def adapt_sumo_signal_records(
                 "phases": normalized,
                 "yellow_phase": yellow_indices[0],
                 "all_red_phase": all_red_indices[0],
-                "max_wait_s": 120.0,
+                "max_wait_s": record.get("max_wait_s", 120.0),
+                "max_green_s": record.get("max_green_s", 120.0),
             }
         )
 

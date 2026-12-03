@@ -39,6 +39,7 @@ class PhaseConfig:
     yellow_s: float = 0.0
     all_red_s: float = 0.0
     max_wait_s: float | None = None
+    max_green_s: float | None = None
     detector_ids: tuple[str, ...] = ()
     weight: float = 1.0
     allowed_next: tuple[int, ...] | None = None
@@ -128,6 +129,7 @@ def parse_signals_config(raw: Mapping[str, Any]) -> dict[str, SignalConfig]:
                 else None
             )
             max_wait = phase_raw.get("max_wait_s")
+            max_green = phase_raw.get("max_green_s")
             phases.append(
                 PhaseConfig(
                     phase=phase,
@@ -147,6 +149,11 @@ def parse_signals_config(raw: Mapping[str, Any]) -> dict[str, SignalConfig]:
                         None
                         if max_wait is None
                         else _number(max_wait, "max_wait_s", positive=True)
+                    ),
+                    max_green_s=(
+                        None
+                        if max_green is None
+                        else _number(max_green, "max_green_s", positive=True)
                     ),
                     detector_ids=detector_ids,
                     weight=_number(phase_raw.get("weight", 1), "weight", positive=True),
