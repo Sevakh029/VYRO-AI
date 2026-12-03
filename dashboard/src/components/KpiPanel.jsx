@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import KpiCard from './KpiCard'
+import KpiTrendChart from './KpiTrendChart'
 import { deriveKpiSummary } from '../kpiMetrics'
 
 function formatCount(value) {
@@ -74,6 +75,7 @@ function KpiPanel({ store, onMockMessage, useMockKpis }) {
         detail={source}
         stale={summary.stale}
       />
+      <KpiTrendChart samples={store.metricsHistory} />
       {context && <p className="kpi-context">{context}</p>}
     </section>
   )

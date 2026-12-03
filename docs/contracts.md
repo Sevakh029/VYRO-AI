@@ -16,6 +16,15 @@ contracts. MQTT payloads are UTF-8 JSON, use `schema_version`, and use the
 | `vyro/v1/preemption/request` | controller -> bridge | `PreemptionRequest` |
 | `vyro/v1/metrics/snapshot` | backend -> dashboard | `MetricsSnapshot` |
 
+## WebSocket events
+
+| Event topic | Direction | Payload |
+| --- | --- | --- |
+| `vyro/v1/controller/decision` | backend -> dashboard | `ControllerDecision`: signal ID, current phase and elapsed time, per-phase wait and pressure, and selected actions |
+
+This event is broadcast over the backend WebSocket and persisted to SQLite; it
+is not published to MQTT.
+
 `vyro/v1/vehicle/advisory` is the single advisory topic. Identify the target
 vehicle in the `VehicleAdvisory.vehicle_id` payload field; do not create a
 separate topic per vehicle or publish advisories on an unversioned topic.

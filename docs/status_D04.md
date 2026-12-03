@@ -178,7 +178,7 @@ history.
   intentional broker-loss injection, then returned healthy after broker
   restart. No Docker permission bypass or security weakening was used.
 
-### D04.09 — CI compatibility fix implemented; remote verification pending
+### D04.09 — CI compatibility fix implemented; prior remote failure recorded
 
 - **Plan requirement:** CI exercises bridge → backend → command → ack →
   fallback.
@@ -272,15 +272,14 @@ history.
   reconciled 2,385/2,385 (2,358 applied, 27 safety-rejected) and 2,376/2,376
   (2,357 applied, 19 safety-rejected), with zero healthy timeouts/publication
   failures and all nine fallbacks. Post-loss failures were persisted with
-  command IDs and terminal statuses. M1 remains incomplete: run 46710154395
-  still fails at Mosquitto startup; the current AppArmor-path correction is
-  not remotely verified, and the heavy-demand/normal-only scope decision
-  remains unresolved. No v0.2 tag was created.
+  command IDs and terminal statuses. The v0.2 tag was already present in the
+  repository; its presence does not establish that the current working tree
+  has passed the acceptance gates. See the dated follow-up below for the
+  latest remote CI result.
 
-## Remaining acceptance blockers
+## Remaining acceptance blockers at the original audit cut
 
-- Obtain approval to push the targeted working-tree remediation and rerun
-  remote CI; the latest failure is not yet resolved by independent verification.
+- Re-run remote CI after the AppArmor-path remediation.
 - Resolve the documented heavy-route/backlog limitation or obtain formal
   approval for the plan-permitted normal-only scope reduction. Demand and
   network topology were not changed.
@@ -305,11 +304,11 @@ history.
   in bounded transactions with per-write savepoints, and avoids retention
   scans until the configured message limit is exceeded. The two final
   300-second runs measured maximum queue waits of 328 and 344 ms.
-- Docker acceptance passed. M1 completion, v0.2 tagging, push, merge, and
-  release declaration remain blocked by remote CI and the outstanding
-  heavy-demand/scope decision.
+- Docker acceptance passed. M1 completion and release declaration remain
+  blocked by outstanding acceptance evidence and the heavy-demand run. The
+  existing v0.2 tag is not a new tag created by this remediation.
 
-Do not tag v0.2 or declare M1 complete while the remaining gates are open.
+Do not declare M1 complete while the remaining gates are open.
 
 ## Round 3 live integration (native-process; not Docker acceptance)
 
@@ -419,3 +418,36 @@ working-tree remediation stages config and the 0600 password file in its
 allowed paths and adds failure-time profile/kernel diagnostics. The failed
 runner's audit denial was not retained, and this fix has not been pushed or
 remotely verified.
+
+## 2026-12-03 follow-up audit
+
+This follow-up supersedes older statements above about the latest CI run, the
+v0.2 tag, and outstanding implementation work:
+
+- The local `v0.2` tag exists and points to `bd52264`, the same base commit as
+  `HEAD`; it predates the uncommitted changes described below.
+- Latest recorded `main` CI run
+  [46747863413](https://github.com/Sevakh029/VYRO-AI/actions/runs/46747863413)
+  succeeded on `bd52264`. The live-M1 job ran a 60-second all-signal
+  integration, reached time 60, killed Mosquitto at time 40, reconciled
+  351/351 healthy commands, and verified fixed-time fallback for all nine
+  signals. It is not a fresh run of the current working tree or a
+  five-minute run.
+- This work added the SQLite snapshot replay command, per-phase starvation
+  tracking and 120-second default maximum-green protection, dashboard
+  decision/pressure display, and bounded live KPI trend history/chart. The
+  architecture, contracts, topics, and simulation instructions now document
+  those features.
+- Verification on this working tree: Python **265 passed, 2 skipped**;
+  Ruff passed; dashboard **42 tests passed**, lint and production build
+  passed. The two Python skips require an installed SUMO binary and an
+  explicitly enabled live broker test.
+- Still open: the 1.5x heavy scenario has not been repaired or rerun; the
+  Webster plan still uses placeholder rather than measured flows; and no
+  fresh five-minute acceptance run was executed from this checkout. Existing
+  five-minute Docker passes are recorded above, but their ignored
+  `sim/output` evidence directories are not present in this checkout for
+  independent revalidation.
+- Issue creation was authorized, but no issues could be created in this
+  session: the available GitHub integration is read-only and the browser
+  redirected to sign-in. The repository currently has zero open issues.

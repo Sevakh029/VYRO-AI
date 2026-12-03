@@ -8,6 +8,7 @@ import {
   type AuxiliaryTopicMessage,
   type CommandMessage,
   type CommandLifecycleStatus,
+  type ControllerDecision,
   type DashboardMessage,
   type IntersectionState,
   type MetricsSnapshot,
@@ -26,10 +27,13 @@ export interface DashboardStore {
   vehicles: Record<string, TrackedItem<VehicleState>>;
   intersections: Record<string, TrackedItem<IntersectionState>>;
   commandHistory: TrackedItem<CommandMessage | AckMessage>[];
+  decisions: Record<string, TrackedItem<ControllerDecision>>;
   metrics: TrackedItem<MetricsSnapshot> | null;
+  metricsHistory: TrackedItem<MetricsSnapshot>[];
   advisories: Record<string, TrackedItem<AuxiliaryTopicMessage>>;
   hasLiveIntersectionData: boolean;
   hasLiveCommandData: boolean;
+  hasLiveDecisionData: boolean;
   hasLiveMetricsData: boolean;
   status: WebSocketStatus;
   droppedMessages: number;
@@ -52,10 +56,13 @@ export function createInitialDashboardStore(): DashboardStore {
     vehicles: {},
     intersections: {},
     commandHistory: [],
+    decisions: {},
     metrics: null,
+    metricsHistory: [],
     advisories: {},
     hasLiveIntersectionData: false,
     hasLiveCommandData: false,
+    hasLiveDecisionData: false,
     hasLiveMetricsData: false,
     status: "connecting",
     droppedMessages: 0,
@@ -94,7 +101,12 @@ function markStoreStale(store: DashboardStore): DashboardStore {
       ...item,
       stale: true,
     })),
+    decisions: markStale(store.decisions),
     metrics: store.metrics ? { ...store.metrics, stale: true } : null,
+    metricsHistory: store.metricsHistory.map((item) => ({
+      ...item,
+      stale: true,
+    })),
     advisories: markStale(store.advisories),
     status: "reconnecting",
   };
@@ -198,12 +210,34 @@ function updateMessage(
         ),
       };
     }
-    case "vyro/v1/metrics/snapshot":
+    case "vyro/v1/controller/decision":
       return {
         ...store,
-        metrics: tracked(message, lastUpdated, source),
+        hasLiveDecisionData: store.hasLiveDecisionData || source === "live",
+        decisions: {
+          ...store.decisions,
+          [message.signal_id]: tracked(message, lastUpdated, source),
+        },
+      };
+    case "vyro/v1/metrics/snapshot":
+      {
+        const history =
+          source === "live"
+            ? store.metricsHistory.filter((item) => item.source !== "mock")
+            : store.metricsHistory;
+        const incoming = tracked(message, lastUpdated, source);
+        const latest = history.at(-1);
+        const metricsHistory =
+          latest?.lastUpdated === lastUpdated
+            ? [...history.slice(0, -1), incoming]
+            : [...history, incoming].slice(-60);
+      return {
+        ...store,
+        metrics: incoming,
+        metricsHistory,
         hasLiveMetricsData: store.hasLiveMetricsData || source === "live",
       };
+      }
     case "vyro/v1/vehicle/advisory": {
       const key =
         message.vehicle_id ??
@@ -264,6 +298,8 @@ export function dashboardStoreReducer(
           ((message.topic === "vyro/v1/controller/command" ||
             message.topic === "vyro/v1/controller/ack") &&
             store.hasLiveCommandData) ||
+          (message.topic === "vyro/v1/controller/decision" &&
+            store.hasLiveDecisionData) ||
           (message.topic === "vyro/v1/metrics/snapshot" &&
             store.hasLiveMetricsData) ||
           (message.topic !== "vyro/v1/intersection/state" &&

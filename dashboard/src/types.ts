@@ -3,6 +3,7 @@ export type WebSocketTopic =
   | "vyro/v1/intersection/state"
   | "vyro/v1/controller/command"
   | "vyro/v1/controller/ack"
+  | "vyro/v1/controller/decision"
   | "vyro/v1/vehicle/advisory"
   | "vyro/v1/metrics/snapshot"
   | "vyro/v1/preemption/request";
@@ -78,6 +79,23 @@ export interface CommandLifecycleStatus extends TimestampFields {
   ts_utc: string;
 }
 
+export interface ControllerDecision extends TimestampFields {
+  signal_id: string;
+  state_phase: number | string;
+  time_in_phase_s: number;
+  phase_wait_s?: Record<string, number>;
+  pressure_per_phase: Record<string, number>;
+  decisions: {
+    action: {
+      phase_id?: number | string;
+      phase?: number | string;
+      hold_s?: number;
+      reason?: string;
+    };
+    safety: string;
+  }[];
+}
+
 export interface LegacyControllerAck extends TimestampFields, SignalIdentity {
   command_id: string;
   intersection_id: string;
@@ -116,6 +134,7 @@ export type DashboardMessage =
   | (IntersectionState & { topic: "vyro/v1/intersection/state" })
   | CommandMessage
   | AckMessage
+  | (ControllerDecision & { topic: "vyro/v1/controller/decision" })
   | (MetricsSnapshot & { topic: "vyro/v1/metrics/snapshot" })
   | AuxiliaryTopicMessage;
 
@@ -129,6 +148,7 @@ const WEB_SOCKET_TOPICS: readonly WebSocketTopic[] = [
   "vyro/v1/intersection/state",
   "vyro/v1/controller/command",
   "vyro/v1/controller/ack",
+  "vyro/v1/controller/decision",
   "vyro/v1/vehicle/advisory",
   "vyro/v1/metrics/snapshot",
   "vyro/v1/preemption/request",
@@ -307,6 +327,36 @@ function isMetricsSnapshot(
   );
 }
 
+function isControllerDecision(
+  value: Record<string, unknown>,
+): value is ControllerDecision & { topic: "vyro/v1/controller/decision" } {
+  const pressure = value.pressure_per_phase;
+  const decisions = value.decisions;
+  return (
+    value.topic === "vyro/v1/controller/decision" &&
+    hasValidTimestampFields(value) &&
+    isNonEmptyString(value.signal_id) &&
+    (isNonEmptyString(value.state_phase) ||
+      isFiniteNumber(value.state_phase)) &&
+    isFiniteNumber(value.time_in_phase_s) &&
+    value.time_in_phase_s >= 0 &&
+    isRecord(pressure) &&
+    Object.values(pressure).every(isFiniteNumber) &&
+    Array.isArray(decisions) &&
+    decisions.every((item) => {
+      if (!isRecord(item) || !isRecord(item.action)) return false;
+      const actionPhase = item.action.phase_id ?? item.action.phase;
+      return (
+        (isNonEmptyString(actionPhase) || isFiniteNumber(actionPhase)) &&
+        isNonEmptyString(item.action.reason) &&
+        isNonEmptyString(item.safety) &&
+        (item.action.hold_s === undefined ||
+          (isFiniteNumber(item.action.hold_s) && item.action.hold_s > 0))
+      );
+    })
+  );
+}
+
 function isAuxiliaryTopicMessage(
   value: Record<string, unknown>,
 ): value is Record<string, unknown> & AuxiliaryTopicMessage {
@@ -333,6 +383,8 @@ export function parseTopicMessage(value: unknown): DashboardMessage | null {
       return isSignalCommand(value) ? value : null;
     case "vyro/v1/controller/ack":
       return isControllerAck(value) ? value : null;
+    case "vyro/v1/controller/decision":
+      return isControllerDecision(value) ? value : null;
     case "vyro/v1/metrics/snapshot":
       return isMetricsSnapshot(value) ? value : null;
     case "vyro/v1/vehicle/advisory":

@@ -72,6 +72,7 @@ function App() {
         <PerSignalPanel
           intersections={store.intersections}
           history={store.commandHistory}
+          decisions={store.decisions}
         />
         <ComparisonPanel />
       </main>

@@ -39,11 +39,11 @@ class PhaseConfig:
     yellow_s: float = 0.0
     all_red_s: float = 0.0
     max_wait_s: float | None = None
+    max_green_s: float | None = None
     detector_ids: tuple[str, ...] = ()
     weight: float = 1.0
     allowed_next: tuple[int, ...] | None = None
     kind: str = "green"
-    max_green_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -159,11 +159,11 @@ def parse_signals_config(raw: Mapping[str, Any]) -> dict[str, SignalConfig]:
                         if max_wait is None
                         else _number(max_wait, "max_wait_s", positive=True)
                     ),
+                    max_green_s=max_green_s,
                     detector_ids=detector_ids,
                     weight=_number(phase_raw.get("weight", 1), "weight", positive=True),
                     allowed_next=allowed_next,
                     kind=kind,
-                    max_green_s=max_green_s,
                 )
             )
 

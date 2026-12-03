@@ -14,7 +14,10 @@ from vyro_controller.types import parse_signals_config
 
 
 def test_controller_state_and_action_match_v02_message_shapes() -> None:
-    assert tuple(field.name for field in fields(SystemState)) == tuple(
+    internal_controller_fields = {"phase_wait_s"}
+    assert tuple(
+        field.name for field in fields(SystemState) if field.name not in internal_controller_fields
+    ) == tuple(
         IntersectionState.model_fields
     )
     assert "intersection_id" in tuple(field.name for field in fields(Action))
@@ -40,7 +43,12 @@ def test_controller_state_and_action_match_v02_message_shapes() -> None:
         }
     )
 
-    assert asdict(SystemState(**state_message.model_dump())) == state_message.model_dump()
+    controller_state = asdict(SystemState(**state_message.model_dump()))
+    assert {
+        key: value
+        for key, value in controller_state.items()
+        if key not in internal_controller_fields
+    } == state_message.model_dump()
     action = command_to_action(command_message)
     assert action.intersection_id == "signal-1"
     assert action.phase_id == 1

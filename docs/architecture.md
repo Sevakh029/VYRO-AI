@@ -40,13 +40,13 @@ implemented in the running system.
 | --- | --- | --- | --- |
 | SUMO network and synthetic routes | P1 | XML / SUMO | simulated |
 | TraCI integration | P1 | Python | implemented |
-| Simulation bridge | P1 | Python | implemented for `VehicleState`; other commands planned |
+| Simulation bridge | P1 | Python | publishes vehicle/intersection state and rolling metrics; validates commands, applies them through TraCI, acknowledges them, and falls back to fixed time |
 | Mosquitto MQTT broker | P1/P2 | Mosquitto config | implemented |
 | FastAPI, MQTT ingestion, state, WebSocket | P2/P3 | Python | implemented |
 | Estimator | P2 | Python | v0 implemented for counts and map-matched probe observations |
 | Detector and detector-count ingestion | P2/P3 | Pydantic / Python | simulated |
 | Controller library: Webster baseline | P2 | Python | implemented |
-| Controller phase selection | P2 | Python | pressure policy implemented |
+| Controller phase selection | P2 | Python | pressure policy, starvation tracking, and configurable maximum-green cap implemented |
 | Safety validation and preemption coordination | P2/P3 | Python | phase/minimum-green/transition validation implemented; preemption simulated |
 | Vehicle agents and synthetic advisories | P3 | Python | simulated |
 | SQLite message logging | P3 | Python / SQLite | implemented |
@@ -58,7 +58,7 @@ The repository schemas are Pydantic models in `backend/src/vyro_backend/schemas/
 and have v0.2 JSON examples in `schemas/examples/`. The frozen topic namespace
 is `vyro/v1/#`.
 
-| Message type | MQTT topic | Example file |
+| Message type | Topic / event | Example or storage |
 | --- | --- | --- |
 | `VehicleState` | `vyro/v1/vehicle/state` | `schemas/examples/vehicle_state.json` |
 | `IntersectionState` | `vyro/v1/intersection/state` | `schemas/examples/intersection_state.json` |
@@ -71,17 +71,25 @@ is `vyro/v1/#`.
 Messages use JSON UTF-8, QoS 1, and a `schema_version` field. Schema freezing
 to v1.0 is not yet complete.
 
-## Known unknowns for Week 2
+`ControllerDecision` is a backend WebSocket event tagged
+`vyro/v1/controller/decision`, not an MQTT publication. The backend also
+persists each event to its SQLite decision log.
+
+## Known limitations
 
 - **Calibrated demand:** the Yerevan network uses synthetic routes and placeholder
-  900-veh/h demand, not measured traffic counts.
+  900-veh/h demand, not measured traffic counts. Webster results are therefore
+  pipeline smoke tests, not measured-flow baselines.
 - **Network completeness:** the selected OSM extract has clipped turn restrictions
   and disconnected fringe roads; its practical route coverage is not yet settled.
-- **Controller policy:** the initial queue-pressure policy and phase safety checks
-  are implemented; calibration against measured demand and SUMO remains future work.
-- **TraCI command integration:** MQTT command and acknowledgement schemas exist,
-  but applying live phase changes and reporting end-to-end acknowledgements to
-  SUMO remain planned.
+- **Controller policy:** pressure selection, per-phase starvation protection,
+  and a 120-second default maximum-green cap are implemented. The current
+  Yerevan programs each expose only one green phase, so the network cannot
+  demonstrate competition among alternative green phases.
+- **Live acceptance:** command application, acknowledgement, dashboard event,
+  and broker-loss fallback paths have automated and recorded integration
+  coverage. Re-run the current remote CI workflow and preserve a fresh
+  five-minute all-signal run before declaring the gate complete.
 - **Preemption integration:** preemption coordination exists as a Python helper,
   but its TraCI and MQTT operating behavior is not yet validated.
 
@@ -92,6 +100,9 @@ The M1 live path is: SUMO and the P1 bridge publish `VehicleState`,
 messages and WebSocket state; P2 estimates queues and decides phases; P3
 publishes a batch of `SignalCommand` messages; P1 validates each phase,
 applies it through TraCI, and publishes `ControllerAck` acknowledgements.
+Controller decisions, including phase pressure and selected actions, are
+persisted and broadcast to the dashboard. The dashboard retains a bounded
+`MetricsSnapshot` history for live stopped-vehicle and mean-speed trends.
 
 The Docker Compose stack owns Mosquitto, FastAPI, and the dashboard. Broker
 loss is handled by the bridge's fixed-time fallback; acknowledgement loss is

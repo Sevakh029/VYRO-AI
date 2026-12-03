@@ -1,7 +1,7 @@
 """Transport-independent controller state and action types."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 
@@ -20,6 +20,7 @@ class SystemState:
     detector_counts: dict[str, int]
     timestamp: datetime
     schema_version: str = "0.2"
+    phase_wait_s: dict[int, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.intersection_id, str) or not self.intersection_id.strip():
@@ -53,6 +54,20 @@ class SystemState:
                 raise ValueError("detector counts must be non-negative integers")
             normalized_counts[normalized_id] = count
         object.__setattr__(self, "detector_counts", normalized_counts)
+        normalized_waits: dict[int, float] = {}
+        for phase, wait_s in self.phase_wait_s.items():
+            if (
+                isinstance(phase, bool)
+                or not isinstance(phase, int)
+                or phase < 0
+                or isinstance(wait_s, bool)
+                or not isinstance(wait_s, (int, float))
+                or not math.isfinite(wait_s)
+                or wait_s < 0
+            ):
+                raise ValueError("phase wait times must be finite and non-negative")
+            normalized_waits[phase] = float(wait_s)
+        object.__setattr__(self, "phase_wait_s", normalized_waits)
         _validate_utc_timestamp(self.timestamp)
 
 

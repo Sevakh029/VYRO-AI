@@ -7,12 +7,13 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from vyro_controller.decide import decide
+from vyro_controller.pressure import PhaseWaitTracker
 from vyro_controller.safety import SignalSafety, signal_safety_from_dict, validate_action
 from vyro_controller.state import Action as StateAction
 from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
 from vyro_controller.types import Action as ControllerAction
-from vyro_controller.types import parse_signals_config
+from vyro_controller.types import SignalConfig, parse_signals_config
 
 from .adapters import intersection_to_state
 from .in_memory_state import InMemoryTrafficState
@@ -79,6 +80,7 @@ def _legacy_signal_safety_config(raw: dict[str, object]) -> dict[str, object]:
         "yellow_phase": yellow_phase,
         "all_red_phase": all_red_phase,
         "max_wait_s": raw.get("max_wait_s", 120.0),
+        "max_green_s": raw.get("max_green_s", 120.0),
     }
 
 
@@ -122,6 +124,8 @@ def _pressure_configs_from_safety(
                 "all_red_s": phase.all_red_s,
                 "detectors": list(phase.detector_ids),
                 "allowed_next": allowed_next,
+                "max_wait_s": config.max_wait_s,
+                "max_green_s": config.max_green_s,
             }
         signals[signal_id] = {"phases": phases}
     return {"signals": signals}
@@ -149,6 +153,7 @@ class BackendOrchestrator:
         controlled_signal_ids: Iterable[str] | None = None,
         signal_config_path: str | None = None,
         decision_logger: Callable[[dict[str, object]], object] | None = None,
+        decision_callback: Callable[[dict[str, object]], object] | None = None,
         signal_configs: dict[str, SignalSafety] | None = None,
     ) -> None:
         if interval_s <= 0:
@@ -179,7 +184,12 @@ class BackendOrchestrator:
             )
         if controller is _hold_current_phase and self.signal_configs:
             self.controller = lambda state: decide(state, pressure_configs)
+        self.pressure_configs: dict[str, SignalConfig] = pressure_configs
+        self.phase_wait_tracker = PhaseWaitTracker(
+            max_elapsed_s=max(interval_s * 2, 1.0)
+        )
         self.decision_logger = decision_logger
+        self.decision_callback = decision_callback
         self._tick_lock = threading.Lock()
         self._thread_lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -267,6 +277,9 @@ class BackendOrchestrator:
                     continue
 
                 state = intersection_to_state(intersection)
+                pressure_config = self.pressure_configs.get(intersection_id)
+                if pressure_config is not None:
+                    state = self.phase_wait_tracker.update(state, pressure_config)
                 action_decisions: list[dict[str, object]] = []
                 try:
                     decisions = self.controller(state)
@@ -296,19 +309,31 @@ class BackendOrchestrator:
                         commands.append(command)
                     else:
                         action_decisions[-1]["safety"] = "rejected"
+                decision_record: dict[str, object] = {
+                    "signal_id": intersection_id,
+                    "timestamp": (
+                        now.astimezone(UTC).isoformat().replace("+00:00", "Z")
+                    ),
+                    "state_phase": state.phase_id,
+                    "time_in_phase_s": state.time_in_phase_s,
+                    "phase_wait_s": state.phase_wait_s,
+                    "pressure_per_phase": self._pressure_per_phase(state),
+                    "decisions": action_decisions,
+                }
                 if self.decision_logger is not None:
                     try:
-                        self.decision_logger({
-                            "signal_id": intersection_id,
-                            "timestamp": now.astimezone(UTC).isoformat(),
-                            "state_phase": state.phase_id,
-                            "time_in_phase_s": state.time_in_phase_s,
-                            "pressure_per_phase": self._pressure_per_phase(state),
-                            "decisions": action_decisions,
-                        })
+                        self.decision_logger(decision_record)
                     except Exception:
                         logger.exception(
                             "Failed to log controller decision for %s",
+                            intersection_id,
+                        )
+                if self.decision_callback is not None:
+                    try:
+                        self.decision_callback(decision_record)
+                    except Exception:
+                        logger.exception(
+                            "Failed to broadcast controller decision for %s",
                             intersection_id,
                         )
             return commands
