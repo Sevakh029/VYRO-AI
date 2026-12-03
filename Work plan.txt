@@ -1,0 +1,161 @@
+VYRO: Day-by-Day Plan to the MVP on 14th December (Vibe-Coding Edition)
+Dense rewrite of the day-by-day plan: build steps only. Learning, meetings, retros, rehearsals and Q&A prep are removed. P1 = Simulation & Evaluation, P2 = Central AI, P3 = Backend/Comms/Vehicle agents, P4 = Frontend/Integration/Docs. Week 1 is unchanged. From 30th November the plan is compressed to a minimal working product on 14th December; the rest of the original scope is in the backlog at the end.
+How to read this plan
+•	Every step has an ID (week.number in Week 1; N30.01 style from 30th November: N = November, D = December, then day and step number). ← D02.07 means: start only after step D02.07 is merged to main with passing tests. No arrow = can start immediately.
+•	Steps in one cell run left to right. If you are blocked, take your next step that has no arrow, then come back.
+•	Load: Week 1 is 2 steps per person per day. From 30th November it is up to 3 steps per person per day (about 1.5-2 h each with AI coding), plus the joint steps. The last step of a day is the first to slip to the next day.
+•	Week 1 ends with a gate: the live path must run. From 30th November every day has a gate line; if a gate fails, fix it before starting steps that depend on it.
+•	Compressed milestones: contracts agreed 30th November, first command round trip 2nd December, all signals 3rd December, M1 live run 4th December, feature freeze 9th December, MVP tag 11th December, MVP demo 14th December. 5th-6th and 12th-13th December carry no planned work: they are slip buffer.
+MVP on 14th December: what it is
+•	One command starts Mosquitto, backend, dashboard and the SUMO bridge on the presentation machine.
+•	SUMO runs the Yerevan normal scenario with a fixed seed; the bridge publishes vehicle and intersection state over MQTT with UTC timestamps.
+•	The backend builds state, the estimator and pressure controller decide for all signals, the safety layer filters every action, and a SignalCommand goes out over MQTT.
+•	The bridge validates the phase, applies it through TraCI and publishes an ack; with no valid command it falls back to the fixed-time program.
+•	The dashboard shows the live map, signal phases, command/ack log, why-this-phase, KPIs, a fixed vs VYRO selector and a comparison page; every number comes from scripts on tuning seeds 100-109, never typed by hand.
+•	Not in the MVP: forecasting, preemption, reroute advisories, degradation and penetration studies, the final test-seed experiment, the deck. See the backlog at the end.
+Branches and sequence
+•	P1 network and bridge branch: network, bridge phase validation, UTC timestamps, seed rules.
+•	P2 policy branch: estimator, controller, safety layer. Algorithm work proceeds independently once input/config assumptions are agreed (N30.01).
+•	feature/p3-backend-control-integration: state → controller → command, command/ack handling, advisory topic fix. Needs the P2 action contract and the P1 bridge behaviour for end-to-end work.
+•	feature/p4-dashboard-observability: dashboard views, live state handling, tests. Largely independent while it consumes the existing WebSocket contracts; schema changes need coordination.
+•	integration/sumo-mqtt-control-e2e: joint validation of simulation → MQTT → backend → dashboard with command/ack round trips. Not a parallel feature branch: it starts once the P1/P2/P3 contracts and changes are available (first used on 2nd December).
+•	Sequence: agree topics, command/ack semantics and phase configuration first (N30.01); then P1 network work, P2 policy work and P4 dashboard work in parallel; P3 full control-loop integration follows the agreed interfaces; joint end-to-end validation follows that.
+Working rules for AI coding
+1.	Paste AGENTS.md, the relevant schema and the step text into every AI prompt. Ask for pytest tests in the same answer.
+2.	Check every SUMO/TraCI call against the official docs; AI invents function names and mixes units.
+3.	One step = one PR. Merge only when tests pass and you have run it yourself.
+4.	Never tune on test seeds (1000-1019), never feed simulator ground truth to the estimator or controller, never type result numbers by hand.
+5.	If an AI loop makes no progress for 45 minutes, restate error and expected result in 5 lines and restart the session.
+Critical path (the chain that sets the finish date)
+1.05 repo → 1.22 backend → 1.26 bridge v0 → 1.33 live path → N30.01 contracts → N30.10 command/ack handler → D01.02 bridge applies commands + acks → D02.07 first real controller command → D02.13 one-signal round trip → D03.07 all-signal batch → D03.13 all-signal live run → D07.01 baseline vs VYRO numbers → D08.05 tuned config → D09.13 feature freeze → D10.13 three clean demo runs → D11.07 tag v0.4-mvp → D14.05 MVP demo
+
+Week 1: Repo, area, first live path
+Gate (Fri): real SUMO vehicles appear on the dashboard map through MQTT and the backend (1.33). Chains: 1.05 → 1.06 → 1.13 → 1.22 → 1.33; 1.01 → 1.02 → 1.10 → 1.16 → 1.17 → 1.18 → 1.25 → 1.26 → 1.33.
+Mon
+•	P1: 1.01 Install SUMO, set SUMO_HOME, run a bundled example in sumo-gui · 1.02 Export 3 candidate OSM areas (≤2×2 km), run netconvert on each ← 1.01
+•	P2: 1.03 Create Python 3.11 venv; commit requirements.txt (numpy, pandas, scikit-learn, pytest, sumolib, traci, paho-mqtt) · 1.04 controller/webster.py (cycle length, green splits) + pytest on toy flows ← 1.03
+•	P3: 1.05 Create GitHub repo: sim/ controller/ backend/ agents/ dashboard/ schemas/ docs/ experiments/, AGENTS.md v0, CI running pytest · 1.06 Docker Compose with Mosquitto + hello_mqtt.py pub/sub ← 1.05
+•	P4: 1.07 Task board with one card per step ID in this plan · 1.08 Vite + React + react-leaflet map centred on Yerevan in dashboard/ ← 1.05
+Tue
+•	P1: 1.09 hello_traci.py: step 100 s, print vehicle positions ← 1.01, 1.05 · 1.10 Rank candidate nets by defects (signals, lanes, connections) in netedit, write sim/area_report.md ← 1.02
+•	P2: 1.11 controller/state.py: SystemState and Action dataclasses + state_spec.md ← 1.03 · 1.12 Fixed-time plan generator: read phases from a .net.xml with sumolib, write tlLogic XML ← 1.04
+•	P3: 1.13 FastAPI /health + MQTT subscriber keeping the latest message per topic ← 1.06 · 1.14 Pydantic schemas v0.1 (VehicleState, IntersectionState, SignalCommand, VehicleAdvisory, MetricsSnapshot) + example JSON ← 1.11
+•	P4: 1.15 React WebSocket hook with auto-reconnect and typed message store ← 1.08 · 1.16 docs/area_decision.md: pick the area using 1.10 (≤12 signals, ≤2 km, OSM completeness) ← 1.10
+Wed
+•	P1: 1.17 netconvert the chosen area (signal guessing, junction joining) → sim/net/yerevan_v0.net.xml ← 1.16 · 1.18 Fix worst defects in netedit: lanes, connections, one-ways, signal programs ← 1.17
+•	P2: 1.19 pytest for webster.py and the plan generator (zero flow, oversaturation) ← 1.12 · 1.20 Diff controller inputs against schemas v0.1, open a PR with the field changes needed ← 1.14
+•	P3: 1.21 Fake-vehicle generator: 200 vehicles at 1 Hz publishing VehicleState ← 1.14 · 1.22 Backend validates with Pydantic, rejects bad messages, broadcasts over WebSocket ← 1.13, 1.21
+•	P4: 1.23 Moving mock-vehicle layer on the map from WebSocket ← 1.15, 1.22 · 1.24 net → GeoJSON export script (sumolib, lat/lon) ← 1.17
+Thu
+•	P1: 1.25 Simple demand so yerevan_v0 runs 10 min in sumo-gui without deadlock ← 1.18 · 1.26 Bridge v0: TraCI loop publishes vehicle positions (x/y → lat/lon via sumolib) as VehicleState ← 1.09, 1.14, 1.25
+•	P2: 1.27 Adapters schema ↔ SystemState with tests ← 1.11, 1.20 · 1.28 Fixed-time tlLogic for every signal of yerevan_v0 with placeholder flows ← 1.12, 1.18
+•	P3: 1.29 Apply schema v0.2 changes from the PR, add schema version field ← 1.20 · 1.30 SQLite logger storing every received message ← 1.22
+•	P4: 1.31 Network GeoJSON layer under the vehicles ← 1.24 · 1.32 Signal marker layer (static positions) ← 1.24
+Fri
+•	P1: 1.33 Run bridge → MQTT → backend → dashboard with real SUMO vehicles, fix coordinate offsets ← 1.22, 1.26, 1.31 · 1.34 sim/README.md: how to run net + bridge ← 1.33
+•	P2: 1.35 controller/decide.py stub: decide(state) keeps the current phase, with tests ← 1.27 · 1.36 Load the Webster plans into SUMO as an additional file and confirm they run ← 1.28
+•	P3: 1.37 docker compose up starts Mosquitto + backend ← 1.13 · 1.38 Tag v0.0.1, file integration bugs as issues ← 1.33
+•	P4: 1.39 docs/architecture.md with component diagram ← 1.16 · 1.40 Screen-capture the live path into docs/ ← 1.33
+
+30th November – 4th December: Contracts, control loop, all signals, M1
+Gate (4th December): M1: the all-signal control loop runs live (simulation → MQTT → backend → controller → command → bridge → ack → dashboard) with fallback, and the first fixed-time and VYRO numbers exist (D03.13, D04.05, D04.13). Chains: N30.01 → N30.03 → D01.02 → D02.13 → D03.13 → D04.13; N30.05 → N30.06 → D01.05 → D02.07 → D03.07 → D03.13; D01.03 → D02.06 → D04.01.
+30th November
+Gate: contracts merged (N30.01); phase validation, Action contract, command/ack models and the advisory topic fix are on their branches.
+•	All: (P1, P2, P3; P4 joins for the WebSocket part) N30.01 Write and merge docs/contracts.md: MQTT topics + QoS, SignalCommand and ack fields (command_id, signal_id, phase, hold_s, applied, reason, ts_utc), required phase configuration per signal, UTC timestamps (ISO 8601, Z), seed rules, one advisory topic name. Additive changes only after this step ← 1.29, 1.33
+•	P1: N30.02 Export sim/signals.json from the network: signal id, phase list, valid phase indices, approaches, lanes ← N30.01, 1.18 ·  N30.03 Bridge validates the phase index against signals.json before traci setPhase; an invalid command leaves the signal unchanged and returns a rejection with a reason ← N30.02 ·  N30.04 UTC timestamps on every published message through one tested helper; seed taken from config/CLI into demand generation ← N30.01
+•	P2: N30.05 controller/types.py: Action (signal_id, phase, hold_s, reason) and decide(state) → list[Action], reading the signals.json format, with tests ← N30.01 ·  N30.06 Pressure controller v1 on mock states: weighted queue pressure per phase + switching penalty, with pytest ← N30.05 ·  N30.07 Safety layer: allowed phases, min green, yellow, all-red, max wait as pure functions + tests ← N30.05
+•	P3: N30.08 Resolve the advisory topic mismatch: one topic name in backend, agents and docs/topics.md, plus a regression test ← N30.01 ·  N30.09 Command and ack Pydantic models + example JSON (additive to the current schemas) ← N30.01 ·  N30.10 Backend command publisher + ack handler with timeout, tested against a fake bridge ← N30.09
+•	P4: N30.11 Dashboard store: typed messages per the contract, stale-data flags, reconnect recovery ← N30.01, 1.15 ·  N30.12 Signal markers show live phase and time in phase (mock data until the bridge publishes IntersectionState) ← N30.11, 1.32 ·  N30.13 Dashboard tests (vitest) for the store and the signal marker ← N30.12
+1st December
+Gate: the bridge publishes IntersectionState from real SUMO; the backend builds a SystemState from live messages and decide() returns only safe Actions.
+•	P1: D01.01 Detector/queue counts per signalised approach; bridge publishes IntersectionState (phase, time in phase, per-approach counts, ts_utc) ← N30.02, N30.04 ·  D01.02 Bridge subscribes to SignalCommand, validates it (N30.03), applies it with traci and publishes the ack ← N30.03, N30.10 ·  D01.03 Normal demand with seed as parameter; 15-min run without deadlock, defects logged in sim/known_issues.md ← N30.04, 1.25
+•	P2: D01.04 Estimator v0: per-approach queue estimate from IntersectionState counts + probe vehicles near the stop line, with tests (no simulator ground truth) ← N30.05 ·  D01.05 Adapter from backend messages to SystemState, wired to the pressure controller, with tests ← N30.06, D01.04, 1.27 ·  D01.06 decide() passes every Action through the safety layer; test that no unsafe Action leaves decide() ← N30.06, N30.07
+•	P3: D01.07 REST /state and /scenario (start/stop, policy fixed | vyro) ← 1.22 ·  D01.08 Orchestrator skeleton: tick loop state → decide() → command per signal, with a stub controller and tests ← N30.10, 1.35 ·  D01.09 Log every message, command and ack to SQLite (extends the existing logger) ← 1.30, N30.09
+•	P4: D01.10 Command/ack log panel (mock until D01.02 is merged) ← N30.11 ·  D01.11 KPI panel skeleton: vehicles, mean speed, stopped vehicles (mock until KPIs exist) ← N30.11 ·  D01.12 Policy selector (fixed | VYRO) and start/stop buttons on /scenario ← D01.07
+2nd December
+Gate: one real command round trip for ONE signal: controller → backend → MQTT → bridge → traci → ack → dashboard (D02.13).
+•	P1: D02.01 Bridge publishes rolling KPIs as MetricsSnapshot (vehicles, mean speed, stopped, mean waiting time) ← D01.01 ·  D02.02 Fallback: no valid command within T s → bridge reverts the signal to its fixed-time program; test with the broker stopped ← D01.02 ·  D02.03 tripinfo → metrics.csv script (waiting, timeLoss, duration, arrived) ← D01.03
+•	P2: D02.04 Offline replay of SQLite snapshots through estimator + controller; check the decisions for one signal ← D01.05, D01.09 ·  D02.05 Starvation protection and max-green cap, with tests ← D01.06 ·  D02.06 Webster plans from the flows measured in the normal run, loaded as the fixed-time baseline ← D01.03, 1.28
+•	P3: D02.07 Orchestrator calls the real decide() for ONE signal and publishes commands; other signals stay fixed-time; every decision logged with pressure per phase ← D01.08, D01.06 ·  D02.08 Ack handling: applied, rejected, timeout recorded in the log and sent over WebSocket ← N30.10, D01.02, D01.09 ·  D02.09 pytest integration: simulated bridge messages → backend → command → fake ack ← D02.07
+•	P4: D02.10 Why this phase? panel from the decision log ← D02.07 ·  D02.11 Live KPI chart (queue, mean speed) from MetricsSnapshot ← D02.01, D01.11 ·  D02.12 CI job: lint + pytest + dashboard tests + build ← N30.13
+•	P1 + P3 (P2 on call): D02.13 First live round trip for ONE signal on integration/sumo-mqtt-control-e2e; fix contract gaps found ← D02.02, D02.07, D02.08
+3rd December
+Gate: all signals controlled in a 5-min live run (D03.13); fallback works for every signal (D03.08).
+•	P1: D03.01 Bridge applies a batch of commands (all signals) per tick and acks each one ← D01.02 ·  D03.02 Experiment runner v0: policy × scenario × seed list → results/<run_id>/ with git hash, seed and config; policy fixed first, vyro plugs in via D04.04 ← D02.03 ·  D03.03 Heavy scenario (demand ×1.5) and fixes for teleports/gridlock found in the 15-min runs ← D01.03
+•	P2: D03.04 Controller for all signals: one decision per signal per tick, from signals.json ← D02.04, D02.05 ·  D03.05 Minimum-switch-time rule against phase flicker, with tests ← D03.04 ·  D03.06 Test that fails if estimator/controller import simulator ground truth; fix any violation ← D01.04
+•	P3: D03.07 Backend publishes commands for all signals in one batch per tick ← D02.07, D03.04 ·  D03.08 Fallback tested for all signals (broker killed mid-run) ← D02.02, D03.01 ·  D03.09 Sanity checks (impossible speed, off-network position) and rate limit on incoming messages, malformed-message tests ← N30.09
+•	P4: D03.10 Signal panel for all signals: phase, time in phase, last command and ack ← D02.10, D03.07 ·  D03.11 Run status and reset button ← D01.12 ·  D03.12 Edge colouring by speed on the network layer, with a legend ← 1.31
+•	All: (P1, P2, P3) D03.13 5-min all-signal live run on integration/sumo-mqtt-control-e2e; every contract gap logged as an issue ← D03.01, D03.04, D03.07
+4th December
+Gate: M1: docker compose start, 5-min all-signal live run and broker-kill fallback pass, tag v0.2 (D04.13); first fixed-time and VYRO metrics.csv exist.
+•	P1: D04.01 Baseline runs: Webster fixed-time plans, normal scenario, tuning seeds 100-102 → metrics.csv ← D03.02, D02.06 ·  D04.02 Reproducibility test: same seed twice gives identical metrics.csv ← D03.02 ·  D04.03 Fix simulation/bridge bugs from the D03.13 log ← D03.13
+•	P2: D04.04 Headless runner with libsumo using the same controller library, no MQTT, plugged into the experiment runner ← D03.04, D03.02 ·  D04.05 VYRO headless runs, normal scenario, tuning seeds 100-102 → metrics.csv ← D04.04 ·  D04.06 Fix controller bugs from the D03.13 log ← D03.13
+•	P3: D04.07 Fix backend bugs from the D03.13 log ← D03.13 ·  D04.08 docker compose up starts Mosquitto, backend and dashboard ← 1.37 ·  D04.09 CI integration test: bridge → backend → command → ack → fallback ← D03.08
+•	P4: D04.10 Comparison page v0: reads results/*.csv, bars per policy for waiting time and time loss ← D04.01 ·  D04.11 Fix UI issues from the D03.13 log ← D03.13 ·  D04.12 docs/architecture.md updated with the contracts and topics ← N30.01
+•	All: D04.13 M1 run: start with docker compose, run the 5-min all-signal live scenario with a broker-kill fallback test, tag v0.2 ← D04.03, D04.06, D04.07, D04.08, D04.09
+5th and 6th December
+No planned work. Use these days only to finish steps that slipped from 4th December, in ID order, by their original owner.
+7th – 11th December: Tune, harden, freeze, tag the MVP
+Gate (11th December): v0.4-mvp tagged (D11.07), three clean demo runs (D10.13), results/mvp archived with checksums (D11.02). Chains: D07.01 → D07.04 → D07.05 → D08.05 → D09.03 → D10.04; D08.02 → D09.01 → D10.01 → D10.13 → D11.07.
+7th December
+Gate: baseline vs VYRO on normal and heavy tuning seeds is in results/tuning/ and the losses are listed (D07.01, D07.04); headless/live parity is measured (D07.02).
+•	P1: D07.01 Baseline vs VYRO, normal and heavy, tuning seeds 100-104 → results/tuning/ ← D04.01, D04.05, D03.03 ·  D07.02 Parity script: same seed headless vs live stack, compare KPIs ← D04.04, D04.13 ·  D07.03 Fix parity differences (timing, command delay) ← D07.02
+•	P2: D07.04 Read D07.01: list where VYRO loses to fixed-time and choose the fixes ← D07.01 ·  D07.05 Apply the fixes on tuning seeds only (spillback term or weight changes), log each change ← D07.04 ·  D07.06 Evaluation-only script: estimated vs actual queue per approach (the ground-truth guard test must still pass) ← D03.06, D04.05
+•	P3: D07.07 Command latency (publish → applied) logged with a histogram ← D02.08 ·  D07.08 Load test: 1,500 msgs/s from the fake generator, fix the bottleneck ← 1.21, D03.09 ·  D07.09 Recovery tests: broker down, bridge down, backend restart; behaviour written down ← D03.08
+•	P4: D07.10 Comparison page: mean ± std per policy and scenario over seeds ← D04.10, D07.01 ·  D07.11 Network health panel: command latency, ack rate, fallback count ← D07.07 ·  D07.12 Scenario selector (normal / heavy) on /scenario ← D01.07, D03.03
+8th December
+Gate: tuned config committed (D08.05); demo scenario and seed chosen (D08.02); congestion alerts and the advisory flow reach the dashboard.
+•	P1: D08.01 Freeze scenarios normal and heavy (files + seeds) in docs/scenarios.md ← D03.03, D07.01 ·  D08.02 Pick the 10-min demo scenario and seed from the tuning results (documented) and write the demo config ← D07.01 ·  D08.03 sim/README.md and runner README: how to run net, bridge and runner ← D03.02
+•	P2: D08.04 Congestion detector v0: speed ratio below threshold for ≥ N s with hysteresis, with tests ← D01.04 ·  D08.05 Final tuning pass on tuning seeds 100-109, stop when changes are below noise, commit controller/config_mvp.yaml ← D07.05 ·  D08.06 docs/algorithms.md: estimator, detector, controller rules and constants ← D08.04
+•	P3: D08.07 Advisory flow agent → backend → dashboard on the agreed topic, logged ← N30.08 ·  D08.08 Congestion alerts from the detector published to the WebSocket ← D08.04 ·  D08.09 docs/topics.md and API docs match the code ← D07.07
+•	P4: D08.10 Congestion alert banner and list ← D08.08 ·  D08.11 Vehicle popup shows the latest advisory ← D08.07 ·  D08.12 Demo menu: policy, scenario, start/stop, link to the comparison page ← D07.10, D07.12
+9th December
+Gate: feature freeze, tag v0.3 (D09.13); one-command start and smoke test work on the presentation machine.
+•	P1: D09.01 Install the full stack on the presentation machine and run the demo config ← D08.02, D04.08 ·  D09.02 Fix environment-specific issues ← D09.01 ·  D09.03 MVP result set: fixed vs VYRO × normal/heavy × tuning seeds 100-109 → results/mvp/ with checksums ← D08.05
+•	P2: D09.04 Edge-case tests: missing detector data, stale state, no vehicles, sudden demand change ← D03.06 ·  D09.05 Fix what they find ← D09.04 ·  D09.06 Check that decide() for all signals stays under 100 ms on the presentation machine ← D09.01
+•	P3: D09.07 One-command demo start script (broker, backend, bridge, dashboard) ← D04.08 ·  D09.08 Smoke test script: start the stack, wait for the first command and ack, check the WebSocket ← D09.07 ·  D09.09 Pin Docker image and requirement versions ← D04.08
+•	P4: D09.10 UI polish: legends, units, loading and error states, scenario and seed label on every view ← D08.12 ·  D09.11 Dashboard survives broker/backend restarts and stale data (manual kill test) ← N30.11 ·  D09.12 Demo script v1: steps, seed, expected on-screen results ← D08.12
+•	All: D09.13 Feature freeze: tag v0.3. From now on only bug fixes, no features ← D09.02, D09.05, D09.08, D09.11
+10th December
+Gate: three scripted demo runs in a row without intervention (D10.13).
+•	P1: D10.01 Run the demo config 3× on the presentation machine with the start script; log every issue ← D09.13, D09.07 ·  D10.02 Fix simulation/bridge issues from the log ← D10.01 ·  D10.03 Confirm the demo seed reproduces its stored result ← D09.03, D10.02
+•	P2: D10.04 Check every number in docs and dashboard text against results/mvp ← D09.03 ·  D10.05 Fix controller issues from the D10.01 log (bugs only, no tuning) ← D10.01 ·  D10.06 One-page limitations note: baselines, tuning vs test seeds (1000-1019 untouched), what the MVP does not do ← D08.06
+•	P3: D10.07 Fix backend issues from the D10.01 log ← D10.01 ·  D10.08 Fallback timing check inside Docker (broker killed mid-demo) ← D09.09 ·  D10.09 Back up repo, Docker images and results to two drives ← D09.13
+•	P4: D10.10 Fix UI issues from the D10.01 log ← D10.01 ·  D10.11 Comparison page loads results/mvp and shows mean ± std ← D09.03, D07.10 ·  D10.12 Demo script v2 from the D10.01 findings ← D10.01
+•	All: D10.13 Run the demo from the script 3 times in a row without intervention ← D10.02, D10.05, D10.07, D10.10, D10.12
+11th December
+Gate: tag v0.4-mvp (D11.07), clean-machine quickstart passes, backup video recorded (D11.08).
+•	P1: D11.01 Regression run of the normal scenario on the release candidate, compare with results/mvp ← D10.13 ·  D11.02 Archive results/mvp, configs and logs with checksums ← D09.03
+•	P2: D11.03 Full unit-test run + coverage report on the release candidate ← D10.13 ·  D11.04 Fix only blocking controller bugs ← D11.03
+•	P3: D11.05 CI and Docker rebuild from scratch; README quickstart on a clean machine ← D10.13 ·  D11.06 Fix blocking issues from D11.05 ← D11.05 ·  D11.07 Tag v0.4-mvp ← D11.01, D11.04, D11.06
+•	P4: D11.08 Record the backup demo video on the final stack ← D11.06 ·  D11.09 README and user-guide pass ← D10.13 ·  D11.10 Update AGENTS.md with the final contracts and rules ← D11.07
+12th and 13th December
+No planned work. Slip buffer only: finish steps that slipped from 11th December, in ID order, by their original owner. No new features.
+14th December: MVP day
+Gate (14th December): the MVP demo runs from the one-command script and the results match the stored ones.
+14th December
+•	P1: D14.01 Final demo run on the presentation machine, confirm results match the stored ones ← D11.07
+•	P2: D14.02 Confirm every number shown in the demo against the CSVs ← D11.07
+•	P3: D14.03 Start the stack with the one-command script and run the smoke test; keep the backup video ready ← D11.07, D11.08
+•	P4: D14.04 Open the backups on a second machine ← D10.09
+•	All: D14.05 Show the MVP: run the demo script ← D14.01, D14.02, D14.03, D14.04
+After 14th December: enhancement backlog (not scheduled)
+Everything cut from the original 12-week plan lives here, ordered by value to the control loop. Dated steps are written after the MVP demo, in the same date-only format. Test seeds 1000-1019 stay untouched until the final experiment.
+1.	Reroute and speed-harmonisation advisories; vehicle AI (route-aware prediction, time-to-collision flag)
+2.	Spillback term and corridor coordination
+3.	Emergency-vehicle preemption with its scenario and dashboard status
+4.	Forecaster (it must beat the persistence baseline first) and the predictive controller
+5.	Penetration sweep and degradation study (loss, latency, jitter)
+6.	Replay recorder and player, failure-case replays
+7.	Security and privacy: MQTT per-client credentials, pseudonymous vehicle IDs, log retention limits, fuzzed-payload tests
+8.	Incident scenario, then the final experiment: frozen configs, test seeds 1000-1019, paired statistics, sensitivity runs
+9.	Final documentation, user guide and presentation deck
+If you fall behind before 14th December: cut order
+1.	Advisory display on the vehicle popup: D08.07, D08.11 (keep the topic fix N30.08)
+2.	Congestion detector, alerts and banner: D08.04, D08.08, D08.10
+3.	Heavy scenario, normal only: D03.03, D07.12 and the heavy half of D07.01, D09.03
+4.	Network health panel and live KPI chart: D07.11, D02.11
+5.	Load and recovery tests: D07.08, D07.09 (keep the fallback tests D03.08)
+6.	Headless/live parity: D07.02, D07.03
+7.	Tuning beyond the fixes in D07.05: reduce D08.05 to a final check
+Never cut: contracts (N30.01), phase validation and ack (N30.03, D01.02), safety layer (N30.07, D01.06), fallback (D02.02, D03.08), ground-truth guard (D03.06), reproducible runner (D03.02, D04.02), one-command start and smoke test (D09.07, D09.08), backup video (D11.08).
