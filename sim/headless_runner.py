@@ -6,6 +6,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import tempfile
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -71,11 +72,16 @@ def _load_module() -> Any:
         import libsumo as simulation
 
         return simulation
-    except ImportError as exc:
-        raise RuntimeError(
-            "libsumo is required for the headless runner; install SUMO with "
-            "Python bindings and set SUMO_HOME"
-        ) from exc
+    except ImportError:
+        try:
+            import traci as simulation
+
+            return simulation
+        except ImportError as exc:
+            raise RuntimeError(
+                "libsumo or traci is required for the headless runner; "
+                "install SUMO with Python bindings and set SUMO_HOME"
+            ) from exc
 
 
 def run_headless(
@@ -122,7 +128,21 @@ def run_headless(
         path.exists() for path in (tripinfo_file, summary_file, completion_file)
     ):
         raise FileExistsError(f"Refusing to overwrite simulation evidence in {directory}")
-    version = simulation.getVersion()
+    is_traci = simulation.__name__.startswith("traci")
+    if is_traci:
+        sumo_home_value = os.getenv("SUMO_HOME")
+        if not sumo_home_value:
+            raise RuntimeError("SUMO_HOME is required for the TraCI fallback")
+        sumo_binary = (
+            Path(sumo_home_value)
+            / "bin"
+            / ("sumo.exe" if os.name == "nt" else "sumo")
+        )
+        if not sumo_binary.is_file():
+            raise RuntimeError(f"SUMO executable not found: {sumo_binary}")
+        version = None
+    else:
+        version = simulation.getVersion()
     try:
         simulation_options = [
             "--net-file",
@@ -148,7 +168,11 @@ def run_headless(
                 "--additional-files",
                 str(additional_files),
             ])
-        simulation.load(simulation_options)
+        if is_traci:
+            simulation.start([str(sumo_binary), *simulation_options])
+            version = simulation.getVersion()
+        else:
+            simulation.load(simulation_options)
         try:
             document = json.loads(signals_file.read_text(encoding="utf-8"))
             config = adapt_sumo_signal_records(document)[0]

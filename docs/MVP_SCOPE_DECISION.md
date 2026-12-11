@@ -26,6 +26,14 @@ Heavy-demand traffic support and related network optimization are postponed unti
 
 Heavy-demand support remains a future development objective and is not permanently removed from the project.
 
+## D07.01 Evidence Interpretation
+
+Heavy-scenario tuning evidence is deferred with heavy-demand support. D07.01
+for the MVP therefore requires successful normal-scenario tuning evidence over
+tuning seeds 100-104. Any heavy matrix run remains diagnostic and must not be
+reported as a passing scenario unless its route set drains without teleports or
+collisions.
+
 ## Acceptance Conditions
 
 This scope reduction must not weaken existing safety, reliability, testing, or reproducibility requirements.
