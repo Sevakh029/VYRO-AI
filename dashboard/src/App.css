@@ -374,6 +374,59 @@
   background: var(--bg-map);
 }
 
+.speed-legend {
+  position: absolute;
+  z-index: 1000;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  max-width: calc(100% - 20px);
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(12, 18, 25, 0.92);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.speed-legend strong {
+  flex-basis: 100%;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.speed-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.speed-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 6px;
+  border-radius: 2px;
+}
+
+.speed-slow {
+  background: #e5534b;
+}
+
+.speed-medium {
+  background: #f0b429;
+}
+
+.speed-fast {
+  background: #3dcc7a;
+}
+
+.speed-none {
+  background: #65758b;
+}
+
 .map-surface,
 .markers {
   position: absolute;

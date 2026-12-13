@@ -66,6 +66,7 @@ function App() {
         <div className="dashboard-grid">
           <MapArea
             vehicles={vehicleList}
+            vehicleItems={Object.values(store.vehicles)}
             onSignalIdsChange={setSignalIds}
             onNetworkStatusChange={setNetworkStatus}
             intersectionsById={store.intersections}

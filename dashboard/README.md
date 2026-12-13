@@ -49,3 +49,11 @@ round trip; live command or acknowledgement data disables that mock stream.
 The run-status panel polls the backend `/state` endpoint and posts reset requests
 to `/scenario`. If the backend is unavailable, the panel preserves the last
 known state and marks it stale instead of displaying a successful reset.
+
+## Network edge speed
+
+The map estimates edge speed by matching fresh WebSocket `VehicleState`
+positions to the nearest mapped road segment and averaging vehicle speeds on
+that segment. This is an approximate dashboard estimate, not simulator
+ground-truth data. Unobserved edges are gray; the legend uses km/h (TODO(1.31)
+for an upstream edge-speed contract).

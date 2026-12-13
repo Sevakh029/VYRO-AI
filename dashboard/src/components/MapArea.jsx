@@ -3,6 +3,7 @@ import { CircleMarker, GeoJSON, MapContainer, Popup, TileLayer } from 'react-lea
 import { SignalMarker } from './SignalMarker'
 import { getSignalId } from './signalId'
 import { generateMockIntersectionStates } from '../mockSignals'
+import { edgeSpeedColor, estimateEdgeSpeeds } from '../edgeSpeeds'
 
 const CENTER = [40.20408, 44.49249]
 let clockNow = Date.now()
@@ -51,6 +52,7 @@ function MapArea({
   onMockMessage,
   onSignalIdsChange,
   onNetworkStatusChange,
+  vehicleItems = [],
 }) {
   const [network, setNetwork] = useState(null)
   const [networkError, setNetworkError] = useState(null)
@@ -109,7 +111,16 @@ function MapArea({
     () => signals.map((feature, index) => getSignalId(feature, index)),
     [signals],
   )
-
+  const edgeSpeeds = useMemo(
+    () =>
+      estimateEdgeSpeeds(
+        vehicleItems
+          .filter((item) => !item.stale)
+          .map((item) => item.value),
+        roads.features,
+      ),
+    [roads.features, vehicleItems],
+  )
   useEffect(() => {
     onSignalIdsChange?.(signalIds)
   }, [onSignalIdsChange, signalIds])
@@ -151,6 +162,13 @@ function MapArea({
         <p className="panel-state">The network map contains no features.</p>
       )}
       <div className="map">
+        <div className="speed-legend" aria-label="Observed edge speed legend">
+          <strong>Observed speed by nearest mapped edge · TODO(1.31)</strong>
+          <span><i className="speed-swatch speed-slow" />Slow &lt; 5 km/h</span>
+          <span><i className="speed-swatch speed-medium" />Moderate 5–20 km/h</span>
+          <span><i className="speed-swatch speed-fast" />Fast ≥ 20 km/h</span>
+          <span><i className="speed-swatch speed-none" />No fresh vehicle</span>
+        </div>
         <MapContainer center={CENTER} zoom={14} scrollWheelZoom aria-label="Yerevan network map">
           <TileLayer
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -159,7 +177,16 @@ function MapArea({
           {roads.features.length > 0 && (
             <GeoJSON
               data={roads}
-              style={{ color: '#3ecfb8', weight: 5, opacity: 0.8 }}
+              style={(feature) => {
+                const edgeId = feature?.properties?.edge_id
+                const speed =
+                  typeof edgeId === 'string' ? edgeSpeeds[edgeId] : undefined
+                return {
+                  color: edgeSpeedColor(speed),
+                  weight: 5,
+                  opacity: speed === undefined ? 0.45 : 0.9,
+                }
+              }}
             />
           )}
           {signals.map((feature, index) => (
