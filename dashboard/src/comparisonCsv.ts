@@ -138,3 +138,76 @@ export function summarizeByPolicy(rows: ComparisonRow[]): PolicySummary[] {
     }))
     .sort((left, right) => left.policy.localeCompare(right.policy));
 }
+
+export interface ScenarioPolicySummary {
+  policy: string;
+  scenario: string;
+  seed_count: number;
+  waiting_time_mean_s: number;
+  waiting_time_std_s: number | null;
+  time_loss_mean_s: number;
+  time_loss_std_s: number | null;
+}
+
+function mean(values: number[]): number {
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function sampleStandardDeviation(values: number[], average: number): number | null {
+  if (values.length < 2) return null;
+  const squaredDifference = values.reduce(
+    (sum, value) => sum + (value - average) ** 2,
+    0,
+  );
+  return Math.sqrt(squaredDifference / (values.length - 1));
+}
+
+export function summarizeByScenarioAndPolicy(
+  rows: ComparisonRow[],
+): ScenarioPolicySummary[] {
+  const groups = new Map<string, ComparisonRow[]>();
+  for (const row of rows) {
+    if (row.seed === null) continue;
+    const key = `${row.scenario}\u0000${row.policy}`;
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+  }
+
+  return [...groups]
+    .map(([, samples]) => {
+      const waitingTimes = samples.map((row) => row.waiting_time_s);
+      const timeLosses = samples.map((row) => row.time_loss_s);
+      const waitingMean = mean(waitingTimes);
+      const timeLossMean = mean(timeLosses);
+      return {
+        policy: samples[0].policy,
+        scenario: samples[0].scenario,
+        seed_count: new Set(samples.map((row) => row.seed)).size,
+        waiting_time_mean_s: waitingMean,
+        waiting_time_std_s: sampleStandardDeviation(waitingTimes, waitingMean),
+        time_loss_mean_s: timeLossMean,
+        time_loss_std_s: sampleStandardDeviation(timeLosses, timeLossMean),
+      };
+    })
+    .sort(
+      (left, right) =>
+        left.scenario.localeCompare(right.scenario) ||
+        left.policy.localeCompare(right.policy),
+    );
+}
+
+export function findDuplicateSeedSamples(rows: ComparisonRow[]): string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const row of rows) {
+    if (row.seed === null) continue;
+    const key = `${row.scenario}\u0000${row.policy}\u0000${row.seed}`;
+    if (seen.has(key)) {
+      duplicates.add(`${row.scenario} / ${row.policy} / seed ${row.seed}`);
+    } else {
+      seen.add(key);
+    }
+  }
+  return [...duplicates];
+}

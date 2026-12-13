@@ -1,24 +1,37 @@
 import { useState } from 'react'
-import { parseComparisonCsv, summarizeByPolicy } from '../comparisonCsv'
+import {
+  findDuplicateSeedSamples,
+  parseComparisonCsv,
+  summarizeByScenarioAndPolicy,
+} from '../comparisonCsv'
 
 function MetricBars({ title, metric, summaries }) {
-  const maximum = Math.max(...summaries.map((item) => item[metric]), 0)
+  const metricName = metric.replace(/_s$/, '')
+  const meanKey = `${metricName}_mean_s`
+  const stdKey = `${metricName}_std_s`
+  const maximum = Math.max(...summaries.map((item) => item[meanKey]), 0)
   return (
-    <section className="card comparison-chart" aria-label={`${title} by policy`}>
+    <section className="card comparison-chart" aria-label={`${title} by scenario and policy`}>
       <div className="panel-heading">
         <h2>{title}</h2>
-        <p>Mean across selected CSV rows · seconds</p>
+        <p>Mean ± sample standard deviation across seeds · seconds</p>
       </div>
       {summaries.length === 0 ? (
         <p className="panel-state">No valid result rows for this metric.</p>
       ) : (
         <ul className="comparison-bars">
           {summaries.map((summary) => {
-            const value = summary[metric]
+            const value = summary[meanKey]
+            const standardDeviation = summary[stdKey]
             const width = maximum > 0 ? (value / maximum) * 100 : 0
             return (
-              <li className="comparison-row" key={summary.policy}>
-                <span className="comparison-policy">{summary.policy}</span>
+              <li
+                className="comparison-row"
+                key={`${summary.scenario}-${summary.policy}`}
+              >
+                <span className="comparison-policy">
+                  {summary.policy} · {summary.scenario}
+                </span>
                 <span className="comparison-bar-track">
                   <span
                     className="comparison-bar-fill"
@@ -26,7 +39,12 @@ function MetricBars({ title, metric, summaries }) {
                     aria-hidden="true"
                   />
                 </span>
-                <strong>{value.toFixed(1)} s</strong>
+                <strong>
+                  {value.toFixed(1)} ±{' '}
+                  {standardDeviation === null
+                    ? '—'
+                    : standardDeviation.toFixed(1)} s
+                </strong>
               </li>
             )
           })}
@@ -58,14 +76,19 @@ function ComparisonPage() {
         )
       }
     }
-    setRows(importedRows)
+    const duplicates = findDuplicateSeedSamples(importedRows)
+    if (duplicates.length > 0) {
+      importErrors.push(`Duplicate policy/scenario/seed rows: ${duplicates.join('; ')}.`)
+    }
+    setRows(duplicates.length > 0 ? [] : importedRows)
     setErrors(importErrors)
     setLoadedAt(new Date().toLocaleString())
     setLoading(false)
     event.target.value = ''
   }
 
-  const summaries = summarizeByPolicy(rows)
+  const summaries = summarizeByScenarioAndPolicy(rows)
+  const unseededCount = rows.filter((row) => row.seed === null).length
   const sources = [...new Set(rows.map((row) => row.source))]
 
   return (
@@ -89,7 +112,8 @@ function ComparisonPage() {
         />
         <p>
           Required columns: <code>policy,waiting_time_s,time_loss_s</code>.
-          Optional columns: <code>scenario,seed</code>.
+          Optional columns: <code>scenario,seed</code>; seed IDs are required
+          for cross-seed mean ± standard deviation.
         </p>
         {loading && <p role="status">Reading result CSV files…</p>}
         {!loading && rows.length === 0 && errors.length === 0 && (
@@ -114,6 +138,12 @@ function ComparisonPage() {
             <p className="static-data-note">
               Static CSV results · freshness is not applicable.
             </p>
+            {unseededCount > 0 && (
+              <p className="comparison-warning" role="status">
+                {unseededCount} row(s) without a seed are excluded from mean ±
+                standard deviation. TODO(D07.01)
+              </p>
+            )}
           </div>
         )}
       </section>
@@ -131,28 +161,41 @@ function ComparisonPage() {
       </section>
       {summaries.length > 0 && (
         <section className="card comparison-summary">
-          <h2>Policy summary</h2>
+          <h2>Policy and scenario summary</h2>
           <table>
             <thead>
               <tr>
+                <th scope="col">Scenario</th>
                 <th scope="col">Policy</th>
-                <th scope="col">Samples</th>
-                <th scope="col">Waiting time (s)</th>
-                <th scope="col">Time loss (s)</th>
+                <th scope="col">Seeds</th>
+                <th scope="col">Waiting time (s), mean ± std</th>
+                <th scope="col">Time loss (s), mean ± std</th>
               </tr>
             </thead>
             <tbody>
               {summaries.map((summary) => (
-                <tr key={summary.policy}>
+                <tr key={`${summary.scenario}-${summary.policy}`}>
+                  <td>{summary.scenario}</td>
                   <th scope="row">{summary.policy}</th>
-                  <td>{summary.sample_count}</td>
-                  <td>{summary.waiting_time_s.toFixed(1)}</td>
-                  <td>{summary.time_loss_s.toFixed(1)}</td>
+                  <td>{summary.seed_count}</td>
+                  <td>
+                    {summary.waiting_time_mean_s.toFixed(1)} ±{' '}
+                    {summary.waiting_time_std_s?.toFixed(1) ?? '—'}
+                  </td>
+                  <td>
+                    {summary.time_loss_mean_s.toFixed(1)} ±{' '}
+                    {summary.time_loss_std_s?.toFixed(1) ?? '—'}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </section>
+      )}
+      {!loading && rows.length > 0 && summaries.length === 0 && (
+        <p className="panel-state">
+          No seeded CSV rows are available for multi-seed comparison. TODO(D07.01)
+        </p>
       )}
     </main>
   )
