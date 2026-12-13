@@ -3,6 +3,7 @@ import Header from './components/Header'
 import KpiPanel from './components/KpiPanel'
 import ComparisonPage from './components/ComparisonPage'
 import MapArea from './components/MapArea'
+import NetworkHealthPanel from './components/NetworkHealthPanel'
 import NetworkActivity from './components/NetworkActivity'
 import RunStatus from './components/RunStatus'
 import SignalPanel from './components/SignalPanel'
@@ -113,6 +114,12 @@ function App() {
             !store.hasLiveCommandData
           }
           onMockMessage={ingestMockMessage}
+        />
+        <NetworkHealthPanel
+          apiBaseUrl={backendApiBaseUrl}
+          commandHistory={store.commandHistory}
+          status={status}
+          useMockHealth={import.meta.env.VITE_USE_MOCK_HEALTH === 'true'}
         />
           </main>
         </>

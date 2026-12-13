@@ -427,6 +427,50 @@
   padding-bottom: 16px;
 }
 
+.network-health-card {
+  padding-bottom: 16px;
+}
+
+.health-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px;
+}
+
+.health-metrics > div {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.health-metrics dt {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.health-metrics dd {
+  margin: 8px 0;
+  font-family: var(--mono);
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.health-metrics small {
+  color: var(--text-muted);
+}
+
+.health-stale,
+.health-demo {
+  display: inline-block;
+  margin: 12px 0 0 16px;
+}
+
+.health-demo {
+  margin-top: 0;
+}
+
 .run-status-content {
   display: flex;
   flex-wrap: wrap;
@@ -801,6 +845,10 @@
   }
 
   .comparison-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .health-metrics {
     grid-template-columns: 1fr;
   }
 

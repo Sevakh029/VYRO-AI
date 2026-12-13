@@ -63,6 +63,15 @@ for an upstream edge-speed contract).
 Open `#/comparison` or choose **Policy comparison** in the top navigation.
 The page imports one or more CSV files selected from `results/`; it requires
 `policy`, `waiting_time_s`, and `time_loss_s` headers, with optional `scenario`
-and `seed` columns. It shows mean bars per policy and lists source filenames.
+and `seed` columns. With seed IDs, it shows mean ± sample standard deviation by
+policy and scenario; a single-seed standard deviation is shown as unavailable.
+Source filenames are listed for provenance.
 The actual results files and D04.01 result contract are not present, so no
 experiment values are bundled or fabricated.
+
+## Network health
+
+The health panel reads latency samples from `/metrics/command-latency` and
+computes acknowledgement rate from correlated WebSocket command/ack messages.
+The backend does not expose fallback count or a full D07.07 health contract;
+`VITE_USE_MOCK_HEALTH=true` enables a clearly labeled local demo fixture.
