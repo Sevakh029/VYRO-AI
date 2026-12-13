@@ -122,3 +122,16 @@
 - **Validation:** Dashboard lint and production build passed; all 61 dashboard
   tests passed.
 
+## 10 December — bug fixes only
+
+- **Blocked:** D10.10 and D10.12 cannot proceed because the D10.01 findings
+  log is not present in the repository. No UI defects or demo-script findings
+  were invented.
+- **Blocked:** D10.11 depends on D09.03 and `results/mvp`; neither is present
+  or tracked. D07.10 comparison remains available for user-selected sourced
+  CSV files, but no `results/mvp` data is claimed or synthesized.
+- **Needs from P1/P2/P3:** Provide the D10.01 findings log, D09.03 comparison
+  contract, and sourced `results/mvp` CSVs to resume these tasks.
+- **Validation:** Dashboard lint and tests passed (61 tests); no code changes
+  were made for this bug-fix-only block.
+
