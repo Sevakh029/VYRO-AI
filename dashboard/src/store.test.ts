@@ -48,6 +48,17 @@ function acknowledgement(commandId: string) {
   };
 }
 
+function metricsSnapshot(vehicleCount: number) {
+  return {
+    topic: "vyro/v1/metrics/snapshot",
+    schema_version: "0.2",
+    vehicle_count: vehicleCount,
+    mean_speed_mps: 8,
+    stopped_vehicle_count: 1,
+    timestamp: new Date(receivedAt).toISOString(),
+  };
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -115,6 +126,61 @@ describe("dashboard store", () => {
 
     expect(store.intersections["signal-1"].value.phase).toBe(2);
     expect(store.metrics?.value.vehicle_count).toBe(2);
+  });
+
+  it("keeps the latest 60 metric snapshots and replaces mock history with live data", () => {
+    let store = createInitialDashboardStore();
+    for (let index = 0; index < 3; index += 1) {
+      store = dashboardStoreReducer(store, {
+        type: "message",
+        source: "mock",
+        value: metricsSnapshot(index),
+        receivedAt: receivedAt + index,
+      });
+    }
+    store = dashboardStoreReducer(store, {
+      type: "message",
+      value: metricsSnapshot(10),
+      receivedAt: receivedAt + 10,
+    });
+
+    expect(store.metricsHistory).toHaveLength(1);
+    expect(store.metricsHistory[0].value.vehicle_count).toBe(10);
+    expect(store.hasLiveMetricsData).toBe(true);
+
+    for (let index = 0; index < 65; index += 1) {
+      store = dashboardStoreReducer(store, {
+        type: "message",
+        value: metricsSnapshot(index),
+        receivedAt: receivedAt + 20 + index,
+      });
+    }
+    expect(store.metricsHistory).toHaveLength(60);
+    expect(store.metricsHistory[0].value.vehicle_count).toBe(5);
+  });
+
+  it("ignores mock metrics after live metrics arrive", () => {
+    const liveStore = receive(metricsSnapshot(4));
+    const afterMock = dashboardStoreReducer(liveStore, {
+      type: "message",
+      source: "mock",
+      value: metricsSnapshot(99),
+      receivedAt: receivedAt + 1,
+    });
+
+    expect(afterMock.metrics?.value.vehicle_count).toBe(4);
+    expect(afterMock.metricsHistory).toHaveLength(1);
+  });
+
+  it("marks metrics and history stale after the five-second threshold", () => {
+    let store = receive(metricsSnapshot(4));
+    store = dashboardStoreReducer(store, {
+      type: "prune",
+      now: receivedAt + STALE_THRESHOLD_MS + 1,
+    });
+
+    expect(store.metrics?.stale).toBe(true);
+    expect(store.metricsHistory[0].stale).toBe(true);
   });
 
   it("removes mock intersections and ignores later mocks after live data arrives", () => {

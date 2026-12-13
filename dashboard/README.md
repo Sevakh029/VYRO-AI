@@ -27,3 +27,11 @@ message arrives. The generator is disabled by default.
 The decision panel expects a controller decision-log feed, which is not yet part
 of the backend WebSocket contract (TODO(D02.07)). Until it is available, set
 `VITE_USE_MOCK_DECISIONS=true` to display a clearly labeled local demo fixture.
+
+## Live KPI trends
+
+The KPI cards and trend lines read the latest 60 `MetricsSnapshot` messages from
+the WebSocket. The current backend schema provides vehicle count, mean speed,
+and stopped-vehicle count; mean waiting time remains unavailable until the
+upstream schema includes it (TODO(D01.11)). For a local-only demo, set
+`VITE_USE_MOCK_KPIS=true`; the mock stream stops when live metrics arrive.

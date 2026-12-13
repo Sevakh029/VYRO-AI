@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Header from './components/Header'
 import KpiPanel from './components/KpiPanel'
 import MapArea from './components/MapArea'
@@ -6,6 +6,7 @@ import NetworkActivity from './components/NetworkActivity'
 import WhyPhasePanel from './components/WhyPhasePanel'
 import { mockDecision } from './decisionLog'
 import { useWebSocket } from './useWebSocket'
+import { createMockMetricsSnapshot } from './mockMetrics'
 import './App.css'
 
 function App() {
@@ -15,6 +16,17 @@ function App() {
   const { status, store, ingestMockMessage } = useWebSocket(
     `${protocol}//${backendHost}/ws`,
   )
+  const useMockKpis =
+    import.meta.env.VITE_USE_MOCK_KPIS === 'true' && !store.hasLiveMetricsData
+  useEffect(() => {
+    if (!useMockKpis) return undefined
+
+    let tick = 0
+    const emit = () => ingestMockMessage(createMockMetricsSnapshot(tick++))
+    emit()
+    const timer = window.setInterval(emit, 1000)
+    return () => window.clearInterval(timer)
+  }, [ingestMockMessage, useMockKpis])
   const connectionStatus =
     status === 'open'
       ? 'Live'
@@ -27,36 +39,15 @@ function App() {
   const intersections = Object.values(store.intersections).map((item) => item.value)
   const alertCount =
     Object.keys(store.advisories).length + store.commandHistory.length + simulatedAlerts
-  const averageSpeed = vehicleList.length
-    ? vehicleList.reduce((sum, vehicle) => sum + (vehicle.speed_mps ?? 0), 0) / vehicleList.length
-    : 0
-
-  const metrics = [
-    {
-      id: 'vehicles',
-      label: 'Connected vehicles',
-      value: String(vehicleList.length),
-      detail: 'Received through the live MQTT bridge',
-    },
-    {
-      id: 'alerts',
-      label: 'Active alerts',
-      value: String(alertCount),
-      detail: 'Received advisories and controller alerts',
-    },
-    {
-      id: 'speed',
-      label: 'Average vehicle speed',
-      value: `${(averageSpeed * 3.6).toFixed(1)} km/h`,
-      detail: 'Live fleet average',
-    },
-  ]
-
   return (
     <div className="dashboard">
       <Header status={{ label: connectionStatus, tone: status === 'open' ? 'ok' : 'alert' }} />
       <main className="dashboard-main">
-        <KpiPanel metrics={metrics} />
+        <KpiPanel
+          snapshot={store.metrics}
+          history={store.metricsHistory}
+          status={status}
+        />
         <WhyPhasePanel
           decision={
             import.meta.env.VITE_USE_MOCK_DECISIONS === 'true'

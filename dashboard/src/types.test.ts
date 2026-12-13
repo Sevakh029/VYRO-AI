@@ -78,6 +78,26 @@ describe("WebSocket message validation", () => {
         stopped_vehicle_count: 1,
       })?.topic,
     ).toBe("vyro/v1/metrics/snapshot");
+    expect(
+      parseTopicMessage({
+        topic: "vyro/v1/metrics/snapshot",
+        schema_version: "0.2",
+        vehicle_count: 2,
+        mean_speed_mps: 8,
+        stopped_vehicle_count: 1,
+        mean_waiting_time_s: 12.5,
+      })?.topic,
+    ).toBe("vyro/v1/metrics/snapshot");
+    expect(
+      parseTopicMessage({
+        topic: "vyro/v1/metrics/snapshot",
+        schema_version: "0.2",
+        vehicle_count: 2,
+        mean_speed_mps: 8,
+        stopped_vehicle_count: 1,
+        mean_waiting_time_s: Number.NaN,
+      }),
+    ).toBeNull();
   });
 
   it("rejects malformed known messages and unsupported topics", () => {

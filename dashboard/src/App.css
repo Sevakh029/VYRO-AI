@@ -56,8 +56,69 @@
 
 .kpi-panel {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
+}
+
+.kpi-state {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-muted);
+}
+
+.kpi-stale {
+  margin: 0;
+}
+
+.trends-card {
+  padding-bottom: 16px;
+}
+
+.trend-source {
+  margin: 12px 16px 0;
+}
+
+.metric-trends {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  padding: 16px;
+}
+
+.metric-trend {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.metric-trend figcaption {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.metric-trend svg {
+  display: block;
+  width: 100%;
+  height: 72px;
+  margin-top: 8px;
+}
+
+.metric-trend polyline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.trend-empty {
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: 13px;
 }
 
 .card {
@@ -427,6 +488,10 @@
 
   .why-phase-content {
     grid-template-columns: 1fr;
+  }
+
+  .metric-trends {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .header {

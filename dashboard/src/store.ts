@@ -25,8 +25,10 @@ export interface DashboardStore {
   intersections: Record<string, TrackedItem<IntersectionState>>;
   commandHistory: TrackedItem<CommandMessage | AckMessage>[];
   metrics: TrackedItem<MetricsSnapshot> | null;
+  metricsHistory: TrackedItem<MetricsSnapshot>[];
   advisories: Record<string, TrackedItem<AuxiliaryTopicMessage>>;
   hasLiveIntersectionData: boolean;
+  hasLiveMetricsData: boolean;
   status: WebSocketStatus;
   droppedMessages: number;
 }
@@ -49,8 +51,10 @@ export function createInitialDashboardStore(): DashboardStore {
     intersections: {},
     commandHistory: [],
     metrics: null,
+    metricsHistory: [],
     advisories: {},
     hasLiveIntersectionData: false,
+    hasLiveMetricsData: false,
     status: "connecting",
     droppedMessages: 0,
   };
@@ -79,6 +83,64 @@ function markStale<T>(
   );
 }
 
+function markOldItemsStale<T>(
+  items: Record<string, TrackedItem<T>>,
+  now: number,
+): Record<string, TrackedItem<T>> {
+  let changed = false;
+  const updated = Object.fromEntries(
+    Object.entries(items).map(([key, item]) => {
+      if (!item.stale && now - item.lastUpdated > STALE_THRESHOLD_MS) {
+        changed = true;
+        return [key, { ...item, stale: true }];
+      }
+      return [key, item];
+    }),
+  );
+  return changed ? updated : items;
+}
+
+function markStoreDataOld(store: DashboardStore, now: number): DashboardStore {
+  const commandHistory = store.commandHistory.map((item) => {
+    if (!item.stale && now - item.lastUpdated > STALE_THRESHOLD_MS) {
+      return { ...item, stale: true };
+    }
+    return item;
+  });
+  const metrics = store.metrics && !store.metrics.stale &&
+    now - store.metrics.lastUpdated > STALE_THRESHOLD_MS
+    ? { ...store.metrics, stale: true }
+    : store.metrics;
+  const metricsHistory = store.metricsHistory.map((item) => {
+    if (!item.stale && now - item.lastUpdated > STALE_THRESHOLD_MS) {
+      return { ...item, stale: true };
+    }
+    return item;
+  });
+  const advisories = markOldItemsStale(store.advisories, now);
+
+  if (
+    commandHistory.every((item, index) => item === store.commandHistory[index]) &&
+    metrics === store.metrics &&
+    metricsHistory.every((item, index) => item === store.metricsHistory[index]) &&
+    advisories === store.advisories &&
+    markOldItemsStale(store.vehicles, now) === store.vehicles &&
+    markOldItemsStale(store.intersections, now) === store.intersections
+  ) {
+    return store;
+  }
+
+  return {
+    ...store,
+    vehicles: markOldItemsStale(store.vehicles, now),
+    intersections: markOldItemsStale(store.intersections, now),
+    commandHistory,
+    metrics,
+    metricsHistory,
+    advisories,
+  };
+}
+
 function markStoreStale(store: DashboardStore): DashboardStore {
   return {
     ...store,
@@ -89,6 +151,10 @@ function markStoreStale(store: DashboardStore): DashboardStore {
       stale: true,
     })),
     metrics: store.metrics ? { ...store.metrics, stale: true } : null,
+    metricsHistory: store.metricsHistory.map((item) => ({
+      ...item,
+      stale: true,
+    })),
     advisories: markStale(store.advisories),
     status: "reconnecting",
   };
@@ -174,8 +240,19 @@ function updateMessage(
           tracked(message, lastUpdated, source),
         ),
       };
-    case "vyro/v1/metrics/snapshot":
-      return { ...store, metrics: tracked(message, lastUpdated, source) };
+    case "vyro/v1/metrics/snapshot": {
+      const metricItem = tracked(message, lastUpdated, source);
+      const currentMetrics =
+        source === "live"
+          ? store.metricsHistory.filter((item) => item.source !== "mock")
+          : store.metricsHistory;
+      return {
+        ...store,
+        metrics: metricItem,
+        metricsHistory: [...currentMetrics, metricItem].slice(-60),
+        hasLiveMetricsData: store.hasLiveMetricsData || source === "live",
+      };
+    }
     case "vyro/v1/vehicle/advisory": {
       const key =
         message.vehicle_id ??
@@ -220,7 +297,7 @@ export function dashboardStoreReducer(
     case "reconnecting":
       return markStoreStale(store);
     case "prune":
-      return pruneExpiredVehicles(store, action.now);
+      return markStoreDataOld(pruneExpiredVehicles(store, action.now), action.now);
     case "dropped-message":
       return { ...store, droppedMessages: store.droppedMessages + 1 };
     case "message": {
@@ -232,7 +309,9 @@ export function dashboardStoreReducer(
       if (
         source === "mock" &&
         (message.topic !== "vyro/v1/intersection/state" ||
-          store.hasLiveIntersectionData)
+          store.hasLiveIntersectionData) &&
+        (message.topic !== "vyro/v1/metrics/snapshot" ||
+          store.hasLiveMetricsData)
       ) {
         return store;
       }
