@@ -80,3 +80,22 @@
 - **Validation:** Dashboard lint and production build passed; all 54 dashboard
   tests passed.
 
+## 8 December
+
+- **Done:** D08.10 congestion-alert panel supports loading, empty, disconnected,
+  stale, and list states. D08.11 vehicle popups show the latest stored
+  `vehicle/advisory` type/message and stale state. D08.12 extends `#/scenario`
+  into a demo menu with fixed-time/VYRO policy, normal/heavy scenario,
+  start/stop controls, and a comparison link.
+- **Mocked / unavailable:** D08.08 and its alert WebSocket topic/schema are
+  absent. `VITE_USE_MOCK_ALERTS=true` displays only a conspicuously labeled,
+  UI-only fixture; no live alerts or simulator-derived alerts are claimed.
+  D08.07 is absent, but the popup is built against the existing
+  `vyro/v1/vehicle/advisory` schema and stored WebSocket messages.
+- **Needs from P1/P2/P3:** P3 to provide the D08.08 WebSocket alert contract
+  and producer. Confirm the D08.07 advisory producer is enabled in the live
+  integration. Existing `/state` and `/scenario` API contracts support the
+  demo controls, so no upstream changes were needed.
+- **Validation:** Dashboard lint and production build passed; all 60 dashboard
+  tests passed.
+
