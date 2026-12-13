@@ -24,6 +24,7 @@ describe('ScenarioPage', () => {
     render(<ScenarioPage apiBaseUrl="http://backend.test" />)
 
     expect(await screen.findByText('normal · stopped')).toBeTruthy()
+    expect(screen.getByText('Scenario: normal · Seed: Not provided')).toBeTruthy()
     expect(screen.getByLabelText('Traffic scenario').value).toBe('normal')
     fireEvent.change(screen.getByLabelText('Traffic scenario'), {
       target: { value: 'heavy' },

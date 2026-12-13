@@ -26,6 +26,7 @@ describe('ComparisonPage', () => {
     expect(screen.getByText('20.0 ± — s')).toBeTruthy()
     expect(screen.getByText('12.0 ± — s')).toBeTruthy()
     expect(screen.getByText(/freshness is not applicable/)).toBeTruthy()
+    expect(screen.getByText('Scenario: normal · Seed: 100')).toBeTruthy()
   })
 
   it('reports CSV parsing errors rather than displaying invalid values', async () => {

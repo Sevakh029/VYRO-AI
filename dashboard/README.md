@@ -58,6 +58,11 @@ through the existing `POST /scenario` contract. The page links to policy
 comparison. D01.07 and D03.03 scenario dependencies are absent, so no
 additional scenario data or behavior is assumed.
 
+Live run views label the scenario and seed returned by the backend. The current
+`/state` contract does not include a seed, so the dashboard explicitly reports
+that it was not provided. The comparison view labels scenario and seed IDs from
+the imported CSV rows; it does not infer or fabricate missing seeds.
+
 ## Network edge speed
 
 The map estimates edge speed by matching fresh WebSocket `VehicleState`

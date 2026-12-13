@@ -24,6 +24,7 @@ describe('RunStatus', () => {
     render(<RunStatus apiBaseUrl="http://backend.test" />)
 
     expect(await screen.findByText('heavy · running')).toBeTruthy()
+    expect(screen.getByText('Scenario: heavy · Seed: Not provided')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Reset run' }))
 
     await waitFor(() => expect(screen.getByText('heavy · stopped')).toBeTruthy())

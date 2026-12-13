@@ -133,6 +133,11 @@
   margin-bottom: 8px;
 }
 
+.scenario-seed-label {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 .scenario-links {
   justify-content: flex-end;
 }

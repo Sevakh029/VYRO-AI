@@ -77,7 +77,7 @@ describe("comparison CSV", () => {
       {
         policy: "VYRO",
         scenario: "heavy",
-        seed_count: 1,
+        seed_ids: [1],
         waiting_time_mean_s: 30,
         waiting_time_std_s: null,
         time_loss_mean_s: 40,
@@ -86,7 +86,7 @@ describe("comparison CSV", () => {
       {
         policy: "VYRO",
         scenario: "normal",
-        seed_count: 2,
+        seed_ids: [1, 2],
         waiting_time_mean_s: 12,
         waiting_time_std_s: Math.sqrt(8),
         time_loss_mean_s: 22,
@@ -95,7 +95,7 @@ describe("comparison CSV", () => {
       {
         policy: "Webster",
         scenario: "normal",
-        seed_count: 1,
+        seed_ids: [1],
         waiting_time_mean_s: 18,
         waiting_time_std_s: null,
         time_loss_mean_s: 28,

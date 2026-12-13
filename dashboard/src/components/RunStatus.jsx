@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { readScenario } from '../scenarioApi'
+import ScenarioSeedLabel from './ScenarioSeedLabel'
 
 const POLL_INTERVAL_MS = 2000
 
@@ -90,6 +91,10 @@ function RunStatus({ apiBaseUrl }) {
         <p>Backend scenario state</p>
       </div>
       <div className="run-status-content">
+        <ScenarioSeedLabel
+          scenario={state.scenario?.name}
+          seed={state.scenario?.seed}
+        />
         {!state.scenario && !state.error && (
           <p role="status">Loading run status…</p>
         )}

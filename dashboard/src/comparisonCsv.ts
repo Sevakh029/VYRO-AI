@@ -142,7 +142,7 @@ export function summarizeByPolicy(rows: ComparisonRow[]): PolicySummary[] {
 export interface ScenarioPolicySummary {
   policy: string;
   scenario: string;
-  seed_count: number;
+  seed_ids: number[];
   waiting_time_mean_s: number;
   waiting_time_std_s: number | null;
   time_loss_mean_s: number;
@@ -183,7 +183,11 @@ export function summarizeByScenarioAndPolicy(
       return {
         policy: samples[0].policy,
         scenario: samples[0].scenario,
-        seed_count: new Set(samples.map((row) => row.seed)).size,
+        seed_ids: [...new Set(
+          samples.flatMap((row) => row.seed === null ? [] : [row.seed]),
+        )].sort(
+          (left, right) => left - right,
+        ),
         waiting_time_mean_s: waitingMean,
         waiting_time_std_s: sampleStandardDeviation(waitingTimes, waitingMean),
         time_loss_mean_s: timeLossMean,

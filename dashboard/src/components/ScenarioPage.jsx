@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { readScenario } from '../scenarioApi'
+import ScenarioSeedLabel from './ScenarioSeedLabel'
 
 const SCENARIOS = ['normal', 'heavy']
 const POLICIES = ['fixed', 'vyro']
@@ -175,6 +176,10 @@ function ScenarioPage({ apiBaseUrl }) {
             {state.pending === 'stop' ? 'Stopping…' : 'Stop run'}
           </button>
         </div>
+        <ScenarioSeedLabel
+          scenario={state.scenario?.name}
+          seed={state.scenario?.seed}
+        />
         {state.loading && <p role="status">Loading scenario status…</p>}
         {!state.loading && !state.scenario && !state.error && (
           <p className="panel-state">No scenario status is available.</p>

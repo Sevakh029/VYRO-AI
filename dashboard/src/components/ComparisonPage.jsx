@@ -4,6 +4,7 @@ import {
   parseComparisonCsv,
   summarizeByScenarioAndPolicy,
 } from '../comparisonCsv'
+import ScenarioSeedLabel from './ScenarioSeedLabel'
 
 function MetricBars({ title, metric, summaries }) {
   const metricName = metric.replace(/_s$/, '')
@@ -90,6 +91,13 @@ function ComparisonPage() {
   const summaries = summarizeByScenarioAndPolicy(rows)
   const unseededCount = rows.filter((row) => row.seed === null).length
   const sources = [...new Set(rows.map((row) => row.source))]
+  const scenarioContext =
+    [...new Set(rows.map((row) => row.scenario))].join(', ') || 'Not selected'
+  const seedContext = [...new Set(
+    rows.flatMap((row) => row.seed === null ? [] : [row.seed]),
+  )]
+    .sort((left, right) => left - right)
+    .join(', ') || (rows.length > 0 ? 'Not provided in CSV' : 'Not selected')
 
   return (
     <main className="comparison-page">
@@ -100,6 +108,7 @@ function ComparisonPage() {
         </div>
         <a className="back-link" href="#/dashboard">Back to live dashboard</a>
       </header>
+      <ScenarioSeedLabel scenario={scenarioContext} seed={seedContext} />
       <section className="card comparison-import">
         <label htmlFor="comparison-files">Select results/*.csv</label>
         <input
@@ -167,7 +176,7 @@ function ComparisonPage() {
               <tr>
                 <th scope="col">Scenario</th>
                 <th scope="col">Policy</th>
-                <th scope="col">Seeds</th>
+                <th scope="col">Seed IDs</th>
                 <th scope="col">Waiting time (s), mean ± std</th>
                 <th scope="col">Time loss (s), mean ± std</th>
               </tr>
@@ -177,7 +186,7 @@ function ComparisonPage() {
                 <tr key={`${summary.scenario}-${summary.policy}`}>
                   <td>{summary.scenario}</td>
                   <th scope="row">{summary.policy}</th>
-                  <td>{summary.seed_count}</td>
+                  <td>{summary.seed_ids.join(', ')}</td>
                   <td>
                     {summary.waiting_time_mean_s.toFixed(1)} ±{' '}
                     {summary.waiting_time_std_s?.toFixed(1) ?? '—'}
