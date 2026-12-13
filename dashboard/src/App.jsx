@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import Header from './components/Header'
 import KpiPanel from './components/KpiPanel'
+import ComparisonPage from './components/ComparisonPage'
 import MapArea from './components/MapArea'
 import NetworkActivity from './components/NetworkActivity'
 import RunStatus from './components/RunStatus'
@@ -15,6 +16,7 @@ function App() {
   const [simulatedAlerts, setSimulatedAlerts] = useState(0)
   const [signalIds, setSignalIds] = useState([])
   const [networkStatus, setNetworkStatus] = useState('loading')
+  const [route, setRoute] = useState(window.location.hash || '#/dashboard')
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const backendHost = import.meta.env.VITE_BACKEND_WS_HOST || '127.0.0.1:8000'
   const backendApiHost =
@@ -34,6 +36,11 @@ function App() {
     const timer = window.setInterval(emit, 1000)
     return () => window.clearInterval(timer)
   }, [ingestMockMessage, useMockKpis])
+  useEffect(() => {
+    const updateRoute = () => setRoute(window.location.hash || '#/dashboard')
+    window.addEventListener('hashchange', updateRoute)
+    return () => window.removeEventListener('hashchange', updateRoute)
+  }, [])
   const connectionStatus =
     status === 'open'
       ? 'Live'
@@ -48,8 +55,18 @@ function App() {
     Object.keys(store.advisories).length + store.commandHistory.length + simulatedAlerts
   return (
     <div className="dashboard">
-      <Header status={{ label: connectionStatus, tone: status === 'open' ? 'ok' : 'alert' }} />
-      <main className="dashboard-main">
+      <nav className="app-nav" aria-label="Dashboard navigation">
+        <a href="#/dashboard" aria-current={route === '#/dashboard' ? 'page' : undefined}>
+          Live dashboard
+        </a>
+        <a href="#/comparison" aria-current={route === '#/comparison' ? 'page' : undefined}>
+          Policy comparison
+        </a>
+      </nav>
+      {route === '#/comparison' ? <ComparisonPage /> : (
+        <>
+          <Header status={{ label: connectionStatus, tone: status === 'open' ? 'ok' : 'alert' }} />
+          <main className="dashboard-main">
         <KpiPanel
           snapshot={store.metrics}
           history={store.metricsHistory}
@@ -97,7 +114,9 @@ function App() {
           }
           onMockMessage={ingestMockMessage}
         />
-      </main>
+          </main>
+        </>
+      )}
     </div>
   )
 }

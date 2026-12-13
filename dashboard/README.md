@@ -57,3 +57,12 @@ positions to the nearest mapped road segment and averaging vehicle speeds on
 that segment. This is an approximate dashboard estimate, not simulator
 ground-truth data. Unobserved edges are gray; the legend uses km/h (TODO(1.31)
 for an upstream edge-speed contract).
+
+## Policy comparison
+
+Open `#/comparison` or choose **Policy comparison** in the top navigation.
+The page imports one or more CSV files selected from `results/`; it requires
+`policy`, `waiting_time_s`, and `time_loss_s` headers, with optional `scenario`
+and `seed` columns. It shows mean bars per policy and lists source filenames.
+The actual results files and D04.01 result contract are not present, so no
+experiment values are bundled or fabricated.
