@@ -19,3 +19,23 @@
   lint passed; pytest passed (183 passed, 1 skipped because SUMO is not
   installed). D02.12 CI covers those checks.
 
+## 3 December
+
+- **Done:** D03.10 all-signal status table; D03.11 backend run-status indicator
+  and reset button; D03.12 map edge coloring and speed legend.
+- **Mocked:** Opt-in command/ack round trips use the existing v0.2 message
+  shapes (`VITE_USE_MOCK_COMMANDS`) and are labeled TODO(D03.07). Mock entries
+  are removed when live command/ack data arrives.
+- **Implemented against existing APIs:** D01.12 is not present as an ID, but
+  `/state` and `/scenario` already exist; the dashboard polls status and posts
+  reset requests without fabricating a successful response.
+- **Approximation / blocked:** 1.31 is absent. Edge speed is estimated by
+  matching fresh WebSocket vehicle coordinates to the nearest GeoJSON segment;
+  it is not an authoritative edge-speed feed. The all-signals five-minute live
+  control gate was not run because no backend/bridge/SUMO stack is running here.
+- **Needs from P1/P2/P3:** P1 to confirm edge identity alignment for the
+  network; P3 to provide edge association/speed in the live vehicle or metrics
+  contract if nearest-edge estimates are insufficient. P3/P1 to run the
+  integrated five-minute signal test. No upstream files were changed.
+- **Validation:** Dashboard lint and build passed; tests passed (38 tests).
+
