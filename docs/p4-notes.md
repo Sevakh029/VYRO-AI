@@ -99,3 +99,26 @@
 - **Validation:** Dashboard lint and production build passed; all 60 dashboard
   tests passed.
 
+## 9 December — feature freeze
+
+- **Done:** D09.10 adds scenario/seed context labels to live, demo, and CSV
+  comparison views; comparison rows now show the imported seed IDs. Existing
+  units, legends, loading, error, empty, and stale states remain explicit.
+  D09.11 handles WebSocket errors/closed connections with automatic retry and
+  a live-dashboard stale-data badge; the manual broker/backend kill checklist
+  is in `docs/kill-test-checklist.md`. D09.12 adds the timed demo walkthrough
+  in `docs/demo-script.md`.
+- **Mocked / unavailable:** The backend `/state` response has no seed; live
+  run labels correctly say **Not provided**. Seed 100 in the demo script is
+  used by the synthetic route generator, not the dashboard API. The `/scenario`
+  endpoint records the selected policy but does not confirm fixed-time control
+  is applied. No results CSV is available, so no comparison values are claimed.
+- **Blocked / not verified:** N30.11 is absent, the kill-test checklist was
+  not run against broker/backend restarts, and Docker is unavailable here.
+  The reconnect behavior is covered by a dashboard test instead.
+- **Needs from P1/P2/P3:** P3 to expose the live run seed and confirm scenario
+  policy application through the bridge; the integration owner to supply
+  N30.11 and run the restart checklist. No upstream files were changed.
+- **Validation:** Dashboard lint and production build passed; all 61 dashboard
+  tests passed.
+
