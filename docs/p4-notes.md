@@ -135,3 +135,15 @@
 - **Validation:** Dashboard lint and tests passed (61 tests); no code changes
   were made for this bug-fix-only block.
 
+## 11 December
+
+- **Done:** D11.08 provides the recording owner's exact click path and timing
+  in `docs/video-checklist.md`; no video was recorded. D11.09 updates the root
+  README and adds `docs/user-guide.md` for setup, dashboard pages, demos, and
+  troubleshooting. D11.10 records the dashboard's observed APIs, topics,
+  boundaries, and missing feeds in `AGENTS.md`.
+- **Dependency limits:** D10.13 and D11.07 are absent. The guide reflects the
+  code currently in the repository; the AGENTS update explicitly marks the
+  contract list as current implementation, not a final schema freeze.
+- **Validation:** Dashboard lint passed; all 61 dashboard tests passed.
+
