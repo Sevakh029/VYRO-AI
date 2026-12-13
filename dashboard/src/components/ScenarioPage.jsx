@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { readScenario } from '../scenarioApi'
 
 const SCENARIOS = ['normal', 'heavy']
+const POLICIES = ['fixed', 'vyro']
 
 function ScenarioPage({ apiBaseUrl }) {
   const [state, setState] = useState({
@@ -12,7 +13,9 @@ function ScenarioPage({ apiBaseUrl }) {
     stale: false,
   })
   const [selectedScenario, setSelectedScenario] = useState('')
+  const [selectedPolicy, setSelectedPolicy] = useState('')
   const selectionTouched = useRef(false)
+  const policyTouched = useRef(false)
 
   useEffect(() => {
     let active = true
@@ -36,6 +39,9 @@ function ScenarioPage({ apiBaseUrl }) {
           }))
           if (!selectionTouched.current && SCENARIOS.includes(scenario.name)) {
             setSelectedScenario(scenario.name)
+          }
+          if (!policyTouched.current && POLICIES.includes(scenario.policy)) {
+            setSelectedPolicy(scenario.policy)
           }
         }
       } catch (error) {
@@ -65,23 +71,27 @@ function ScenarioPage({ apiBaseUrl }) {
     setSelectedScenario(event.target.value)
   }
 
-  const startScenario = async (event) => {
-    event.preventDefault()
-    if (!selectedScenario || state.pending) return
+  const choosePolicy = (event) => {
+    policyTouched.current = true
+    setSelectedPolicy(event.target.value)
+  }
 
-    setState((current) => ({ ...current, pending: true, error: null }))
+  const updateScenario = async (action) => {
+    if (!selectedScenario || !selectedPolicy || state.pending) return
+
+    setState((current) => ({ ...current, pending: action, error: null }))
     try {
       const response = await fetch(`${apiBaseUrl}/scenario`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: selectedScenario,
-          action: 'start',
-          policy: state.scenario?.policy === 'vyro' ? 'vyro' : 'fixed',
+          action,
+          policy: selectedPolicy,
         }),
       })
       if (!response.ok) {
-        throw new Error(`Scenario start failed (${response.status}).`)
+        throw new Error(`Scenario ${action} failed (${response.status}).`)
       }
       const scenario = readScenario({ scenario: await response.json() })
       setState((current) => ({
@@ -91,6 +101,11 @@ function ScenarioPage({ apiBaseUrl }) {
         stale: false,
       }))
       setSelectedScenario(scenario.name)
+      if (POLICIES.includes(scenario.policy)) {
+        setSelectedPolicy(scenario.policy)
+      }
+      selectionTouched.current = true
+      policyTouched.current = true
     } catch (error) {
       setState((current) => ({
         ...current,
@@ -105,32 +120,61 @@ function ScenarioPage({ apiBaseUrl }) {
     <main className="scenario-page">
       <header className="comparison-header">
         <div>
-          <h1>Scenario</h1>
-          <p>Choose and start a normal or heavy traffic scenario.</p>
+          <h1>Demo menu</h1>
+          <p>Choose a policy and scenario, then start or stop the run.</p>
         </div>
-        <a className="back-link" href="#/dashboard">Back to live dashboard</a>
+        <div className="scenario-links">
+          <a className="back-link" href="#/dashboard">Back to live dashboard</a>
+          <a className="back-link" href="#/comparison">Policy comparison</a>
+        </div>
       </header>
       <section className="card scenario-controls">
-        <form onSubmit={startScenario}>
-          <label htmlFor="scenario-select">Traffic scenario</label>
-          <select
-            id="scenario-select"
-            value={selectedScenario}
-            onChange={chooseScenario}
-            disabled={state.pending}
-          >
-            <option value="">Select a scenario</option>
-            <option value="normal">Normal</option>
-            <option value="heavy">Heavy</option>
-          </select>
+        <div className="scenario-selectors">
+          <div className="scenario-field">
+            <label htmlFor="scenario-select">Traffic scenario</label>
+            <select
+              id="scenario-select"
+              value={selectedScenario}
+              onChange={chooseScenario}
+              disabled={state.pending}
+            >
+              <option value="">Select a scenario</option>
+              <option value="normal">Normal</option>
+              <option value="heavy">Heavy</option>
+            </select>
+          </div>
+          <div className="scenario-field">
+            <label htmlFor="policy-select">Policy</label>
+            <select
+              id="policy-select"
+              value={selectedPolicy}
+              onChange={choosePolicy}
+              disabled={state.pending}
+            >
+              <option value="">Select a policy</option>
+              <option value="fixed">Webster (fixed-time)</option>
+              <option value="vyro">VYRO</option>
+            </select>
+          </div>
+        </div>
+        <div className="scenario-actions">
           <button
-            type="submit"
+            type="button"
             className="reset-button"
-            disabled={!selectedScenario || state.pending}
+            onClick={() => updateScenario('start')}
+            disabled={!selectedScenario || !selectedPolicy || state.pending}
           >
-            {state.pending ? 'Starting…' : 'Start scenario'}
+            {state.pending === 'start' ? 'Starting…' : 'Start run'}
           </button>
-        </form>
+          <button
+            type="button"
+            className="reset-button"
+            onClick={() => updateScenario('stop')}
+            disabled={!selectedScenario || !selectedPolicy || state.pending}
+          >
+            {state.pending === 'stop' ? 'Stopping…' : 'Stop run'}
+          </button>
+        </div>
         {state.loading && <p role="status">Loading scenario status…</p>}
         {!state.loading && !state.scenario && !state.error && (
           <p className="panel-state">No scenario status is available.</p>

@@ -94,20 +94,34 @@
   padding: 16px;
 }
 
-.scenario-controls form {
+.scenario-selectors {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  max-width: 560px;
+}
+
+.scenario-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scenario-actions,
+.scenario-links {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
+  align-items: center;
   gap: 12px;
 }
 
-.scenario-controls label {
-  flex-basis: 100%;
+.scenario-field label {
   font-weight: 600;
 }
 
 .scenario-controls select {
-  min-width: 220px;
+  min-width: 0;
+  width: 100%;
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -117,6 +131,10 @@
 
 .scenario-current h2 {
   margin-bottom: 8px;
+}
+
+.scenario-links {
+  justify-content: flex-end;
 }
 
 .comparison-header {
@@ -927,6 +945,10 @@
   }
 
   .health-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .scenario-selectors {
     grid-template-columns: 1fr;
   }
 

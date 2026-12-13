@@ -67,7 +67,7 @@ function App() {
           Policy comparison
         </a>
         <a href="#/scenario" aria-current={route === '#/scenario' ? 'page' : undefined}>
-          Scenario
+          Demo menu
         </a>
       </nav>
       {route === '#/comparison' ? <ComparisonPage /> : route === '#/scenario' ? (

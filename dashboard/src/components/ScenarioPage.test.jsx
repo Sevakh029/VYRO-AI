@@ -8,7 +8,7 @@ afterEach(() => {
 })
 
 describe('ScenarioPage', () => {
-  it('loads the current scenario and starts the selected scenario using the API contract', async () => {
+  it('loads current settings and starts the selected policy/scenario using the API contract', async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce({
         ok: true,
@@ -28,7 +28,7 @@ describe('ScenarioPage', () => {
     fireEvent.change(screen.getByLabelText('Traffic scenario'), {
       target: { value: 'heavy' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Start scenario' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start run' }))
 
     await waitFor(() => expect(screen.getByText('heavy · running')).toBeTruthy())
     expect(fetch).toHaveBeenLastCalledWith(
@@ -44,13 +44,45 @@ describe('ScenarioPage', () => {
     )
   })
 
-  it('shows loading and surfaces backend errors without claiming a run started', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn()
-        .mockResolvedValueOnce({ ok: false, status: 503 })
-        .mockResolvedValueOnce({ ok: false, status: 500 }),
+  it('stops the selected run and links to the comparison page', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          scenario: { name: 'heavy', status: 'running', policy: 'fixed' },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ name: 'heavy', status: 'stopped', policy: 'fixed' }),
+      })
+    vi.stubGlobal('fetch', fetch)
+    render(<ScenarioPage apiBaseUrl="http://backend.test" />)
+
+    expect(await screen.findByText('heavy · running')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop run' }))
+
+    await waitFor(() => expect(screen.getByText('heavy · stopped')).toBeTruthy())
+    expect(fetch).toHaveBeenLastCalledWith(
+      'http://backend.test/scenario',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ name: 'heavy', action: 'stop', policy: 'fixed' }),
+      }),
     )
+    expect(screen.getByRole('link', { name: 'Policy comparison' }).getAttribute('href'))
+      .toBe('#/comparison')
+  })
+
+  it('shows loading and surfaces backend errors without claiming a run started', async () => {
+    const fetch = vi.fn((_url, options) =>
+      Promise.resolve(
+        options?.method === 'POST'
+          ? { ok: false, status: 500 }
+          : { ok: false, status: 503 },
+      ),
+    )
+    vi.stubGlobal('fetch', fetch)
     render(<ScenarioPage apiBaseUrl="http://backend.test" />)
 
     expect(screen.getByRole('status').textContent).toContain('Loading')
@@ -58,11 +90,12 @@ describe('ScenarioPage', () => {
     fireEvent.change(screen.getByLabelText('Traffic scenario'), {
       target: { value: 'heavy' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Start scenario' }))
+    fireEvent.change(screen.getByLabelText('Policy'), {
+      target: { value: 'fixed' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Start run' }))
 
-    expect((await screen.findByRole('alert')).textContent).toContain(
-      'Scenario start failed (500).',
-    )
+    expect(await screen.findByText('Scenario start failed (500).')).toBeTruthy()
     expect(screen.queryByText('heavy · running')).toBeNull()
   })
 
