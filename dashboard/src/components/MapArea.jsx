@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CircleMarker, GeoJSON, MapContainer, Popup, TileLayer } from 'react-leaflet'
 import { SignalMarker } from './SignalMarker'
+import VehiclePopup from './VehiclePopup'
 import { getSignalId } from './signalId'
 import { generateMockIntersectionStates } from '../mockSignals'
 import { edgeSpeedColor, estimateEdgeSpeeds } from '../edgeSpeeds'
@@ -53,6 +54,7 @@ function MapArea({
   onSignalIdsChange,
   onNetworkStatusChange,
   vehicleItems = [],
+  advisoriesByVehicle = {},
 }) {
   const [network, setNetwork] = useState(null)
   const [networkError, setNetworkError] = useState(null)
@@ -209,7 +211,11 @@ function MapArea({
               }}
             >
               <Popup>
-                {vehicle.vehicle_id}: {(vehicle.speed_mps * 3.6).toFixed(1)} km/h
+                <VehiclePopup
+                  vehicle={vehicle}
+                  advisoryItem={advisoriesByVehicle[vehicle.vehicle_id]}
+                  now={now}
+                />
               </Popup>
             </CircleMarker>
           ))}

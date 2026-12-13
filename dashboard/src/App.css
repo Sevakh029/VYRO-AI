@@ -525,6 +525,20 @@
   color: var(--text-muted);
 }
 
+.vehicle-popup p {
+  margin: 4px 0;
+}
+
+.vehicle-popup section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.vehicle-popup h3 {
+  font-size: 13px;
+}
+
 .health-stale,
 .health-demo {
   display: inline-block;

@@ -90,3 +90,10 @@ The D08.08 WebSocket alert contract is not present in the repository. Until it
 is defined, the alert panel shows connection/empty/stale states and no live
 alerts. Set `VITE_USE_MOCK_ALERTS=true` to display an explicitly labeled
 dashboard-only demo fixture; it is not a real vehicle or simulator alert.
+
+## Vehicle advisories
+
+Vehicle map popups show the latest `vyro/v1/vehicle/advisory` message stored
+for that vehicle, including its type, message, and stale state. This uses the
+existing WebSocket advisory schema; the popup remains explicit when no
+advisory has been received.

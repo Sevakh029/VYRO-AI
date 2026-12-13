@@ -102,6 +102,7 @@ function App() {
           <MapArea
             vehicles={vehicleList}
             vehicleItems={Object.values(store.vehicles)}
+            advisoriesByVehicle={store.advisories}
             onSignalIdsChange={setSignalIds}
             onNetworkStatusChange={setNetworkStatus}
             intersectionsById={store.intersections}
