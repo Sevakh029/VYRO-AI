@@ -3,6 +3,7 @@ import Header from './components/Header'
 import KpiPanel from './components/KpiPanel'
 import MapArea from './components/MapArea'
 import NetworkActivity from './components/NetworkActivity'
+import SignalPanel from './components/SignalPanel'
 import WhyPhasePanel from './components/WhyPhasePanel'
 import { mockDecision } from './decisionLog'
 import { useWebSocket } from './useWebSocket'
@@ -11,6 +12,8 @@ import './App.css'
 
 function App() {
   const [simulatedAlerts, setSimulatedAlerts] = useState(0)
+  const [signalIds, setSignalIds] = useState([])
+  const [networkStatus, setNetworkStatus] = useState('loading')
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const backendHost = import.meta.env.VITE_BACKEND_WS_HOST || '127.0.0.1:8000'
   const { status, store, ingestMockMessage } = useWebSocket(
@@ -58,6 +61,8 @@ function App() {
         <div className="dashboard-grid">
           <MapArea
             vehicles={vehicleList}
+            onSignalIdsChange={setSignalIds}
+            onNetworkStatusChange={setNetworkStatus}
             intersectionsById={store.intersections}
             useMockSignals={
               import.meta.env.VITE_USE_MOCK_SIGNALS === 'true' &&
@@ -73,6 +78,19 @@ function App() {
             intersections={intersections}
           />
         </div>
+        <SignalPanel
+          signalIds={signalIds}
+          intersectionsById={store.intersections}
+          commandHistory={store.commandHistory}
+          status={status}
+          networkStatus={networkStatus}
+          hasLiveCommandData={store.hasLiveCommandData}
+          useMockCommands={
+            import.meta.env.VITE_USE_MOCK_COMMANDS === 'true' &&
+            !store.hasLiveCommandData
+          }
+          onMockMessage={ingestMockMessage}
+        />
       </main>
     </div>
   )

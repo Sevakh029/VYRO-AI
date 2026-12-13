@@ -259,6 +259,59 @@
   text-align: right;
 }
 
+.signal-panel {
+  padding-bottom: 16px;
+}
+
+.signal-table-wrap {
+  overflow-x: auto;
+  margin: 16px;
+}
+
+.signal-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 760px;
+}
+
+.signal-table th,
+.signal-table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.signal-table thead th {
+  color: var(--text-muted);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.signal-table tbody th {
+  font-family: var(--mono);
+}
+
+.signal-table td .stale-badge,
+.signal-table td .data-source {
+  display: block;
+  margin-top: 5px;
+}
+
+.signal-demo-label {
+  display: inline-block;
+  margin: 12px 0 0;
+}
+
+.panel-stale {
+  color: var(--alert);
+}
+
+.network-state {
+  margin: 12px 16px;
+}
+
 .map {
   position: relative;
   height: 460px;

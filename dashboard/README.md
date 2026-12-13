@@ -35,3 +35,11 @@ the WebSocket. The current backend schema provides vehicle count, mean speed,
 and stopped-vehicle count; mean waiting time remains unavailable until the
 upstream schema includes it (TODO(D01.11)). For a local-only demo, set
 `VITE_USE_MOCK_KPIS=true`; the mock stream stops when live metrics arrive.
+
+## All-signal status
+
+The signal table derives its inventory from the selected network GeoJSON and
+displays received intersection state, controller command, and acknowledgement
+messages. Since D03.07 is not present in the repository, set
+`VITE_USE_MOCK_COMMANDS=true` to exercise a visibly labeled command/ack demo
+round trip; live command or acknowledgement data disables that mock stream.

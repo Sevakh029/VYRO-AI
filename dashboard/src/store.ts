@@ -28,6 +28,7 @@ export interface DashboardStore {
   metricsHistory: TrackedItem<MetricsSnapshot>[];
   advisories: Record<string, TrackedItem<AuxiliaryTopicMessage>>;
   hasLiveIntersectionData: boolean;
+  hasLiveCommandData: boolean;
   hasLiveMetricsData: boolean;
   status: WebSocketStatus;
   droppedMessages: number;
@@ -54,6 +55,7 @@ export function createInitialDashboardStore(): DashboardStore {
     metricsHistory: [],
     advisories: {},
     hasLiveIntersectionData: false,
+    hasLiveCommandData: false,
     hasLiveMetricsData: false,
     status: "connecting",
     droppedMessages: 0,
@@ -232,14 +234,20 @@ function updateMessage(
         },
       };
     case "vyro/v1/controller/command":
-    case "vyro/v1/controller/ack":
+    case "vyro/v1/controller/ack": {
+      const currentHistory =
+        source === "live"
+          ? store.commandHistory.filter((item) => item.source !== "mock")
+          : store.commandHistory;
       return {
         ...store,
+        hasLiveCommandData: store.hasLiveCommandData || source === "live",
         commandHistory: upsertCommand(
-          store.commandHistory,
+          currentHistory,
           tracked(message, lastUpdated, source),
         ),
       };
+    }
     case "vyro/v1/metrics/snapshot": {
       const metricItem = tracked(message, lastUpdated, source);
       const currentMetrics =
@@ -308,10 +316,17 @@ export function dashboardStoreReducer(
       }
       if (
         source === "mock" &&
-        (message.topic !== "vyro/v1/intersection/state" ||
-          store.hasLiveIntersectionData) &&
-        (message.topic !== "vyro/v1/metrics/snapshot" ||
-          store.hasLiveMetricsData)
+        ((message.topic === "vyro/v1/intersection/state" &&
+          store.hasLiveIntersectionData) ||
+          ((message.topic === "vyro/v1/controller/command" ||
+            message.topic === "vyro/v1/controller/ack") &&
+            store.hasLiveCommandData) ||
+          (message.topic === "vyro/v1/metrics/snapshot" &&
+            store.hasLiveMetricsData) ||
+          (message.topic !== "vyro/v1/intersection/state" &&
+            message.topic !== "vyro/v1/controller/command" &&
+            message.topic !== "vyro/v1/controller/ack" &&
+            message.topic !== "vyro/v1/metrics/snapshot"))
       ) {
         return store;
       }

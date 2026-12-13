@@ -49,8 +49,12 @@ function MapArea({
   intersectionsById = {},
   useMockSignals = false,
   onMockMessage,
+  onSignalIdsChange,
+  onNetworkStatusChange,
 }) {
   const [network, setNetwork] = useState(null)
+  const [networkError, setNetworkError] = useState(null)
+  const [networkStatus, setNetworkStatus] = useState('loading')
   const now = useSyncExternalStore(
     subscribeToClock,
     getClockSnapshot,
@@ -67,9 +71,19 @@ function MapArea({
         return response.json()
       })
       .then((data) => {
-        if (active) setNetwork(data)
+        if (active) {
+          setNetwork(data)
+          setNetworkError(null)
+          setNetworkStatus('ready')
+        }
       })
-      .catch((error) => console.error('Unable to load network GeoJSON', error))
+      .catch((error) => {
+        console.error('Unable to load network GeoJSON', error)
+        if (active) {
+          setNetworkError(error.message)
+          setNetworkStatus('error')
+        }
+      })
 
     return () => {
       active = false
@@ -97,6 +111,14 @@ function MapArea({
   )
 
   useEffect(() => {
+    onSignalIdsChange?.(signalIds)
+  }, [onSignalIdsChange, signalIds])
+
+  useEffect(() => {
+    onNetworkStatusChange?.(networkStatus)
+  }, [networkStatus, onNetworkStatusChange])
+
+  useEffect(() => {
     if (!useMockSignals || !onMockMessage || signalIds.length === 0) return
 
     let tick = 0
@@ -117,6 +139,17 @@ function MapArea({
         <h2 id="map-heading">Network map</h2>
         <p>Live vehicle positions within the selected Yerevan network.</p>
       </div>
+      {networkError && (
+        <p className="panel-state panel-error" role="alert">
+          Network map failed to load: {networkError}
+        </p>
+      )}
+      {!network && !networkError && (
+        <p className="panel-state" role="status">Loading network map…</p>
+      )}
+      {network && features.length === 0 && (
+        <p className="panel-state">The network map contains no features.</p>
+      )}
       <div className="map">
         <MapContainer center={CENTER} zoom={14} scrollWheelZoom aria-label="Yerevan network map">
           <TileLayer

@@ -172,6 +172,32 @@ describe("dashboard store", () => {
     expect(afterMock.metricsHistory).toHaveLength(1);
   });
 
+  it("removes command mocks when live command or acknowledgement data arrives", () => {
+    let store = dashboardStoreReducer(createInitialDashboardStore(), {
+      type: "message",
+      source: "mock",
+      value: command("mock-command"),
+      receivedAt,
+    });
+    store = dashboardStoreReducer(store, {
+      type: "message",
+      value: command("live-command"),
+      receivedAt: receivedAt + 1,
+    });
+    const afterLateMock = dashboardStoreReducer(store, {
+      type: "message",
+      source: "mock",
+      value: acknowledgement("late-mock"),
+      receivedAt: receivedAt + 2,
+    });
+
+    expect(store.hasLiveCommandData).toBe(true);
+    expect(store.commandHistory.map((item) => item.value.command_id)).toEqual([
+      "live-command",
+    ]);
+    expect(afterLateMock.commandHistory).toBe(store.commandHistory);
+  });
+
   it("marks metrics and history stale after the five-second threshold", () => {
     let store = receive(metricsSnapshot(4));
     store = dashboardStoreReducer(store, {
