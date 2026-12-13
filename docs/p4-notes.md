@@ -147,3 +147,14 @@
   contract list as current implementation, not a final schema freeze.
 - **Validation:** Dashboard lint passed; all 61 dashboard tests passed.
 
+## 12–13 December — slip buffer
+
+- **Blocked in ID order:** D10.10 and D10.12 still require the D10.01 findings
+  log; D10.11 still requires D09.03 and sourced `results/mvp` CSVs. Local
+  searches and GitHub issue searches found no D10.01 log or D11.07 contract
+  issue. No new features or unsupported fixes were added.
+- **Final status:** The dashboard features that could be implemented against
+  existing contracts are complete. Remaining items need upstream logs,
+  contracts, result files, or integrated-stack verification; see the relevant
+  dated sections above.
+
