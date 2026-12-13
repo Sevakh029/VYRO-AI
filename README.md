@@ -130,6 +130,9 @@ The SQLite message log is stored at `VYRO_SQLITE_DB_PATH`; Docker uses
 
 ## Dashboard
 
+See the [dashboard user guide](docs/user-guide.md) for dashboard pages,
+data-source limitations, and troubleshooting.
+
 ```bash
 cd dashboard
 npm ci
@@ -137,6 +140,9 @@ npm run dev
 npm run build
 npm test
 ```
+
+The dashboard is a separate development server and is not included in the
+current Docker Compose stack.
 
 The map is centered on Yerevan and displays the selected pilot network exported
 to `dashboard/public/yerevan_network.geojson`, including its road geometry and
