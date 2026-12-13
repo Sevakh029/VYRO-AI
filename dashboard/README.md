@@ -21,3 +21,9 @@ Set `VITE_USE_MOCK_SIGNALS=true` in the dashboard environment to generate
 IntersectionState updates for the network's signal IDs once per second. Mock
 updates stop and are removed from the store when the first live intersection
 message arrives. The generator is disabled by default.
+
+## Why this phase?
+
+The decision panel expects a controller decision-log feed, which is not yet part
+of the backend WebSocket contract (TODO(D02.07)). Until it is available, set
+`VITE_USE_MOCK_DECISIONS=true` to display a clearly labeled local demo fixture.

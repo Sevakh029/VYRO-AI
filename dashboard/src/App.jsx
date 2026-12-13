@@ -3,6 +3,8 @@ import Header from './components/Header'
 import KpiPanel from './components/KpiPanel'
 import MapArea from './components/MapArea'
 import NetworkActivity from './components/NetworkActivity'
+import WhyPhasePanel from './components/WhyPhasePanel'
+import { mockDecision } from './decisionLog'
 import { useWebSocket } from './useWebSocket'
 import './App.css'
 
@@ -55,6 +57,13 @@ function App() {
       <Header status={{ label: connectionStatus, tone: status === 'open' ? 'ok' : 'alert' }} />
       <main className="dashboard-main">
         <KpiPanel metrics={metrics} />
+        <WhyPhasePanel
+          decision={
+            import.meta.env.VITE_USE_MOCK_DECISIONS === 'true'
+              ? mockDecision
+              : null
+          }
+        />
         <div className="dashboard-grid">
           <MapArea
             vehicles={vehicleList}

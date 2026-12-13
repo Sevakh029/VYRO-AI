@@ -115,6 +115,89 @@
   font-size: 14px;
 }
 
+.why-phase-card {
+  padding-bottom: 16px;
+}
+
+.panel-state {
+  margin: 16px;
+  color: var(--text-muted);
+}
+
+.panel-error {
+  color: var(--alert);
+}
+
+.why-phase-content {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(240px, 1.2fr);
+  gap: 20px;
+  padding: 16px;
+}
+
+.why-phase-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.why-phase-summary strong {
+  margin-left: 6px;
+  color: var(--accent);
+}
+
+.data-source,
+.stale-badge {
+  width: fit-content;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.stale-badge {
+  color: var(--alert);
+}
+
+.pressure-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pressure-row {
+  display: grid;
+  grid-template-columns: 72px minmax(50px, 1fr) 44px;
+  gap: 10px;
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.pressure-track {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #243446;
+}
+
+.pressure-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+.pressure-row strong {
+  color: var(--text);
+  font-family: var(--mono);
+  text-align: right;
+}
+
 .map {
   position: relative;
   height: 460px;
@@ -340,6 +423,10 @@
   .dashboard-grid {
     display: flex;
     flex-direction: column;
+  }
+
+  .why-phase-content {
+    grid-template-columns: 1fr;
   }
 
   .header {
