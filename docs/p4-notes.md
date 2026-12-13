@@ -59,3 +59,24 @@
 - **Validation:** Dashboard lint passed; tests passed (43 tests); production
   build passed. Compose runtime verification remains blocked as above.
 
+## 7 December
+
+- **Done:** D07.10 comparison summaries show mean ± sample standard deviation
+  for each policy/scenario when seeded CSV rows are imported; unseeded rows are
+  excluded and duplicate policy/scenario/seed samples are rejected. D07.11 adds
+  command latency and observed command/ack rate, with explicit empty/error/
+  stale states. D07.12 adds a normal/heavy scenario selector at `#/scenario`
+  that starts the selected scenario through the existing `/scenario` API.
+- **Mocked / unavailable:** No `results/*.csv` inputs or D07.01 multi-seed
+  results contract are present. Fallback count is not exposed and the existing
+  command-latency endpoint has no observed samples wired in this checkout;
+  `VITE_USE_MOCK_HEALTH=true` enables conspicuously labeled demo values only.
+  D07.07, D01.07, and D03.03 are absent; the selector uses the existing
+  `/state` and `/scenario` contracts and assumes only `normal` and `heavy`.
+- **Needs from P1/P2/P3:** P3 to provide sourced seeded experiment CSVs and
+  expose measured latency/fallback counts under D07.01/D07.07. Upstream owners
+  to provide D01.07/D03.03 scenario contracts if additional scenario behavior
+  is expected. No backend, bridge, or controller files were changed.
+- **Validation:** Dashboard lint and production build passed; all 54 dashboard
+  tests passed.
+
