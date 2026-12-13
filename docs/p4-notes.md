@@ -39,3 +39,23 @@
   integrated five-minute signal test. No upstream files were changed.
 - **Validation:** Dashboard lint and build passed; tests passed (38 tests).
 
+## 4 December
+
+- **Done:** D04.10 CSV comparison page with policy bars, file provenance, and
+  validation errors; D04.12 documented dashboard WebSocket topics, REST
+  contracts, payload fields, and data boundaries in `architecture.md`.
+- **Mocked:** No experiment values were fabricated. D04.01 and `results/*.csv`
+  are absent, so the comparison page stays empty until users select source CSVs
+  with the documented P4 input headers.
+- **Blocked:** D04.11 had no D03.13 issue/log to act on (no local log and no
+  repository GitHub issues were returned); no fixes are claimed. D04.13 could
+  not be checked under Docker: Docker CLI is unavailable and the existing
+  `compose.yaml` has no dashboard service.
+- **Needs from P1/P2/P3:** P2/P3 to provide the D04.01 CSV contract and source
+  results. P1/P3 to provide a dashboard Compose service or confirm the intended
+  deployment path, then run the stack. Provide the D03.13 UI issue log before
+  requesting D04.11 fixes. N30.01 is absent; the architecture update uses the
+  contracts currently implemented in the repository.
+- **Validation:** Dashboard lint passed; tests passed (43 tests); production
+  build passed. Compose runtime verification remains blocked as above.
+
