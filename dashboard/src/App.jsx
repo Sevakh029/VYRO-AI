@@ -6,6 +6,7 @@ import MapArea from './components/MapArea'
 import NetworkHealthPanel from './components/NetworkHealthPanel'
 import NetworkActivity from './components/NetworkActivity'
 import RunStatus from './components/RunStatus'
+import ScenarioPage from './components/ScenarioPage'
 import SignalPanel from './components/SignalPanel'
 import WhyPhasePanel from './components/WhyPhasePanel'
 import { mockDecision } from './decisionLog'
@@ -63,8 +64,13 @@ function App() {
         <a href="#/comparison" aria-current={route === '#/comparison' ? 'page' : undefined}>
           Policy comparison
         </a>
+        <a href="#/scenario" aria-current={route === '#/scenario' ? 'page' : undefined}>
+          Scenario
+        </a>
       </nav>
-      {route === '#/comparison' ? <ComparisonPage /> : (
+      {route === '#/comparison' ? <ComparisonPage /> : route === '#/scenario' ? (
+        <ScenarioPage apiBaseUrl={backendApiBaseUrl} />
+      ) : (
         <>
           <Header status={{ label: connectionStatus, tone: status === 'open' ? 'ok' : 'alert' }} />
           <main className="dashboard-main">

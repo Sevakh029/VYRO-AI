@@ -50,6 +50,14 @@ The run-status panel polls the backend `/state` endpoint and posts reset request
 to `/scenario`. If the backend is unavailable, the panel preserves the last
 known state and marks it stale instead of displaying a successful reset.
 
+## Scenario selector
+
+Open `#/scenario` or choose **Scenario** in the top navigation. Select normal
+or heavy, then explicitly start it through the existing `POST /scenario`
+contract; the current policy is preserved when available. D01.07 and D03.03
+scenario dependencies are absent, so no additional scenario data or behavior
+is assumed.
+
 ## Network edge speed
 
 The map estimates edge speed by matching fresh WebSocket `VehicleState`

@@ -81,6 +81,44 @@
   gap: 16px;
 }
 
+.scenario-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.scenario-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+}
+
+.scenario-controls form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.scenario-controls label {
+  flex-basis: 100%;
+  font-weight: 600;
+}
+
+.scenario-controls select {
+  min-width: 220px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.scenario-current h2 {
+  margin-bottom: 8px;
+}
+
 .comparison-header {
   display: flex;
   align-items: center;
