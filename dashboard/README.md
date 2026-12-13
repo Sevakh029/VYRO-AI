@@ -43,3 +43,9 @@ displays received intersection state, controller command, and acknowledgement
 messages. Since D03.07 is not present in the repository, set
 `VITE_USE_MOCK_COMMANDS=true` to exercise a visibly labeled command/ack demo
 round trip; live command or acknowledgement data disables that mock stream.
+
+## Run status
+
+The run-status panel polls the backend `/state` endpoint and posts reset requests
+to `/scenario`. If the backend is unavailable, the panel preserves the last
+known state and marks it stale instead of displaying a successful reset.

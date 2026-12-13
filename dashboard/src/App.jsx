@@ -3,6 +3,7 @@ import Header from './components/Header'
 import KpiPanel from './components/KpiPanel'
 import MapArea from './components/MapArea'
 import NetworkActivity from './components/NetworkActivity'
+import RunStatus from './components/RunStatus'
 import SignalPanel from './components/SignalPanel'
 import WhyPhasePanel from './components/WhyPhasePanel'
 import { mockDecision } from './decisionLog'
@@ -16,6 +17,9 @@ function App() {
   const [networkStatus, setNetworkStatus] = useState('loading')
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const backendHost = import.meta.env.VITE_BACKEND_WS_HOST || '127.0.0.1:8000'
+  const backendApiHost =
+    import.meta.env.VITE_BACKEND_API_HOST || backendHost
+  const backendApiBaseUrl = `${protocol === 'wss:' ? 'https:' : 'http:'}//${backendApiHost}`
   const { status, store, ingestMockMessage } = useWebSocket(
     `${protocol}//${backendHost}/ws`,
   )
@@ -58,6 +62,7 @@ function App() {
               : null
           }
         />
+        <RunStatus apiBaseUrl={backendApiBaseUrl} />
         <div className="dashboard-grid">
           <MapArea
             vehicles={vehicleList}
