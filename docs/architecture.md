@@ -71,6 +71,41 @@ is `vyro/v1/#`.
 Messages use JSON UTF-8, QoS 1, and a `schema_version` field. Schema freezing
 to v1.0 is not yet complete.
 
+## Dashboard integration contracts
+
+The dashboard connects to the FastAPI WebSocket at `/ws`. The backend subscribes
+to `vyro/v1/#`, validates MQTT payloads with the Pydantic schemas, then
+broadcasts each accepted JSON payload with its MQTT `topic` added. The dashboard
+consumes these topics:
+
+| Topic | Dashboard handling |
+| --- | --- |
+| `vyro/v1/vehicle/state` | `vehicle_id`, `latitude`, `longitude`, `speed_mps`, `heading_deg`, `timestamp`, `schema_version` |
+| `vyro/v1/intersection/state` | `intersection_id`, `phase_id`, `time_in_phase_s`, `detector_counts`, `timestamp`, `schema_version` |
+| `vyro/v1/controller/command` | `command_id`, `signal_id`, `phase`, `hold_s`, `reason`, `ts_utc`, `schema_version` |
+| `vyro/v1/controller/ack` | `command_id`, `signal_id`, `phase`, `hold_s`, `applied`, `reason`, `ts_utc`, `schema_version` |
+| `vyro/v1/vehicle/advisory` | `vehicle_id`, `advisory_type`, `message`, `timestamp`, `schema_version` |
+| `vyro/v1/metrics/snapshot` | `vehicle_count`, `mean_speed_mps`, `stopped_vehicle_count`, `timestamp`, `schema_version` |
+| `vyro/v1/preemption/request` | Validated by the dashboard parser; currently not rendered |
+
+`MetricsSnapshot` does not currently define mean waiting time. There is also no
+decision-log WebSocket message in the backend schema set. The dashboard must
+show these values as unavailable unless an upstream contract is added; local
+demo fixtures are opt-in and labeled as mock data.
+
+The run-status panel uses `GET /state`, whose response includes a `scenario`
+object (`name`, `status`, `policy`), and `POST /scenario`. The request fields
+are `name`, `action` (`start`, `stop`, or `reset`), and `policy` (`fixed` or
+`vyro`); the response is the updated scenario object. `GET /health` reports
+backend and MQTT connectivity. These REST endpoints do not replace the
+WebSocket stream for live vehicle, signal, command, acknowledgement, advisory,
+or metric data.
+
+The network layer is the checked-in GeoJSON, while live vehicle markers and
+estimated road-edge speeds come only from WebSocket `VehicleState` messages.
+Comparison data are read only from user-selected experiment CSV files; no
+simulator ground-truth state is consumed by the dashboard.
+
 ## Known unknowns for Week 2
 
 - **Calibrated demand:** the Yerevan network uses synthetic routes and placeholder
