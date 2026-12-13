@@ -376,6 +376,32 @@
   padding-bottom: 16px;
 }
 
+.congestion-alerts {
+  padding-bottom: 16px;
+}
+
+.congestion-demo,
+.congestion-stale,
+.congestion-alert-summary {
+  margin: 12px 16px 0;
+}
+
+.congestion-alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 16px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.congestion-alert-list li {
+  padding: 10px 12px;
+  border-left: 3px solid var(--alert);
+  border-radius: 6px;
+  background: var(--bg-raised);
+}
+
 .panel-state {
   margin: 16px;
   color: var(--text-muted);

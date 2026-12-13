@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import Header from './components/Header'
 import KpiPanel from './components/KpiPanel'
 import ComparisonPage from './components/ComparisonPage'
+import CongestionAlerts from './components/CongestionAlerts'
 import MapArea from './components/MapArea'
 import NetworkHealthPanel from './components/NetworkHealthPanel'
 import NetworkActivity from './components/NetworkActivity'
@@ -12,6 +13,7 @@ import WhyPhasePanel from './components/WhyPhasePanel'
 import { mockDecision } from './decisionLog'
 import { useWebSocket } from './useWebSocket'
 import { createMockMetricsSnapshot } from './mockMetrics'
+import { mockCongestionAlerts } from './mockAlerts'
 import './App.css'
 
 function App() {
@@ -78,6 +80,15 @@ function App() {
           snapshot={store.metrics}
           history={store.metricsHistory}
           status={status}
+        />
+        <CongestionAlerts
+          alerts={
+            import.meta.env.VITE_USE_MOCK_ALERTS === 'true'
+              ? mockCongestionAlerts
+              : []
+          }
+          status={status}
+          useMockAlerts={import.meta.env.VITE_USE_MOCK_ALERTS === 'true'}
         />
         <WhyPhasePanel
           decision={

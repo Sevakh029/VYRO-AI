@@ -83,3 +83,10 @@ The health panel reads latency samples from `/metrics/command-latency` and
 computes acknowledgement rate from correlated WebSocket command/ack messages.
 The backend does not expose fallback count or a full D07.07 health contract;
 `VITE_USE_MOCK_HEALTH=true` enables a clearly labeled local demo fixture.
+
+## Congestion alerts
+
+The D08.08 WebSocket alert contract is not present in the repository. Until it
+is defined, the alert panel shows connection/empty/stale states and no live
+alerts. Set `VITE_USE_MOCK_ALERTS=true` to display an explicitly labeled
+dashboard-only demo fixture; it is not a real vehicle or simulator alert.
