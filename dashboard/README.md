@@ -57,6 +57,8 @@ or heavy and Webster (fixed-time) or VYRO, then explicitly start or stop the run
 through the existing `POST /scenario` contract. The page links to policy
 comparison. D01.07 and D03.03 scenario dependencies are absent, so no
 additional scenario data or behavior is assumed.
+See [`docs/demo-script.md`](../docs/demo-script.md) for the timed walkthrough
+and its seed/API limitations.
 
 Live run views label the scenario and seed returned by the backend. The current
 `/state` contract does not include a seed, so the dashboard explicitly reports
