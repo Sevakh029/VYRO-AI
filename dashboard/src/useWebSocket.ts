@@ -34,6 +34,9 @@ export function useWebSocket(url: string) {
         attempt = 0;
         dispatch({ type: "status", status: "open" });
       };
+      socket.onerror = () => {
+        socket.close();
+      };
       socket.onmessage = (event) => {
         try {
           const value: unknown = JSON.parse(event.data);

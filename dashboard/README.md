@@ -102,3 +102,10 @@ Vehicle map popups show the latest `vyro/v1/vehicle/advisory` message stored
 for that vehicle, including its type, message, and stale state. This uses the
 existing WebSocket advisory schema; the popup remains explicit when no
 advisory has been received.
+
+## Restart and stale-data checks
+
+The WebSocket client reconnects after disconnects and the live dashboard keeps
+retained stream values visibly stale until fresh data arrives. See
+[`docs/kill-test-checklist.md`](../docs/kill-test-checklist.md) for the manual
+broker/backend restart procedure.

@@ -57,6 +57,11 @@ function App() {
   const intersections = Object.values(store.intersections).map((item) => item.value)
   const alertCount =
     Object.keys(store.advisories).length + store.commandHistory.length + simulatedAlerts
+  const hasStaleData =
+    Boolean(store.metrics?.stale) ||
+    Object.values(store.vehicles).some((item) => item.stale) ||
+    Object.values(store.intersections).some((item) => item.stale) ||
+    Object.values(store.advisories).some((item) => item.stale)
   return (
     <div className="dashboard">
       <nav className="app-nav" aria-label="Dashboard navigation">
@@ -74,7 +79,10 @@ function App() {
         <ScenarioPage apiBaseUrl={backendApiBaseUrl} />
       ) : (
         <>
-          <Header status={{ label: connectionStatus, tone: status === 'open' ? 'ok' : 'alert' }} />
+          <Header
+            status={{ label: connectionStatus, tone: status === 'open' ? 'ok' : 'alert' }}
+            stale={hasStaleData}
+          />
           <main className="dashboard-main">
         <KpiPanel
           snapshot={store.metrics}
