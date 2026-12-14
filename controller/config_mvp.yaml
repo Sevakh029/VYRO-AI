@@ -1,0 +1,18 @@
+schema_version: "0.1"
+
+estimator:
+  near_stop_line_m: 50.0
+  queued_speed_mps: 0.5
+
+controller:
+  default_phase_weight: 1.0
+  switching_penalty: 0.0
+
+signal_adapter:
+  default_max_wait_s: 120.0
+  default_max_green_s: 120.0
+
+congestion:
+  activation_ratio: 0.5
+  recovery_ratio: 0.6
+  persistence_s: 10.0

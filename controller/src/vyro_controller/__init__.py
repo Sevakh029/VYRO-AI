@@ -1,5 +1,6 @@
 """Pure-Python traffic-control library for VYRO."""
 
+from vyro_controller.congestion import CongestionDetector
 from vyro_controller.decide import decide
 from vyro_controller.estimator import ProbeVehicle, estimate_queues, estimate_state
 from vyro_controller.pressure import PressureController, phase_pressure, weighted_queue_pressure
@@ -37,6 +38,7 @@ from vyro_controller.webster import (
 __all__ = [
     "Action",
     "ConfigAction",
+    "CongestionDetector",
     "GreenSplit",
     "PhaseConfig",
     "PhaseFlow",
@@ -71,4 +73,3 @@ __all__ = [
     "weighted_queue_pressure",
     "yellow_all_red",
 ]
-

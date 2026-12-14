@@ -56,6 +56,33 @@ and zero mean absolute error in this SUMO run. This checks simulator plumbing
 and count semantics; it is not evidence of real sensor accuracy. Raw evaluation
 CSV and D07.01 run evidence are local under the gitignored `results/` directory.
 
+## D08.05 final normal tuning follow-up
+
+The expanded final matrix used all tuning seeds 100-109, with ten fixed and ten
+VYRO normal runs. Every run completed with 450 arrivals, zero teleports, and
+zero collisions. Its source comparison is
+`results/tuning-d08-final/comparison.csv`; per-run completion evidence is in
+the corresponding `run.json` files.
+
+| Policy | Waiting mean ± std (s) | Time loss mean ± std (s) |
+| --- | ---: | ---: |
+| Fixed | 8.7944 ± 2.0985 | 25.6939 ± 2.9973 |
+| VYRO | 7.5800 ± 2.1947 | 23.1628 ± 2.7915 |
+
+The expanded losses are seed 106 (waiting +5.251 s, time loss +5.686 s) and
+seed 108 (waiting +0.720 s, time loss +0.178 s). A candidate maximum-green
+setting of 81 seconds was evaluated on the same routes against the original
+120-second default. All 20 KPI rows matched the original matrix exactly, so
+the candidate was not retained. The candidate evidence is local under
+`results/tuning-d08-maxgreen81/`.
+
+The current Yerevan topology has one valid green phase per signal. Queue
+weights and switching penalty therefore cannot select a different movement;
+reducing the minimum-green value or modifying yellow/all-red clearance would
+not be a safe tuning fix. The MVP profile retains the tested defaults. Heavy
+seeds 100-109 remain unverified because complete heavy-run evidence is not
+available.
+
 # D07.02 Live/headless parity
 
 A reusable parity command compares the exact live bridge `tripinfo.xml` with the

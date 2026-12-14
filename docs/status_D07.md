@@ -18,6 +18,11 @@ contains no normal seed-level waiting or time-loss losses for VYRO.
 Heavy seeds 100-104 still lack complete tuning evidence because the prior heavy
 run did not drain safely and reported teleports. No heavy result is inferred.
 
+The expanded D08.05 normal matrix covers seeds 100-109 and supersedes the
+seed-level conclusion above: it found VYRO losses on seeds 106 and 108. See
+`docs/tuning_D07.md` and the local, gitignored
+`results/tuning-d08-final/losses.md` for the follow-up.
+
 ## D07.02 — Implemented
 
 `sim/compare_headless_live.py` compares same-scenario, same-policy, and same-seed
@@ -34,18 +39,23 @@ The parity report provides the command-delay and KPI comparison mechanism.
 Live KPI execution is environment-dependent and must supply the live CSV
 generated from the live tripinfo output.
 
-## D07.04 — Normal losses reviewed; heavy review blocked
+## D07.04 — Initial normal losses reviewed; expanded losses recorded
 
-The regenerated normal matrix reports no seed where VYRO loses to fixed time
-for waiting or time loss. Heavy losses cannot be reviewed without complete
-heavy evidence. The single valid green phase per signal provides no justified
-weight or spillback fix.
+The original seeds 100-104 matrix reported no seed where VYRO loses to fixed
+time. The expanded seeds 100-109 normal matrix found losses on seeds 106 and
+108. Heavy losses cannot be reviewed without complete heavy evidence. The
+single valid green phase per signal provides no justified phase-weight or
+spillback fix.
 
-## D07.05 — No tuning change justified
+## D07.05 — No tuning change justified by available evidence
 
-No controller weights or spillback term were changed: the available complete
-normal matrix has no per-seed losses, and heavy evidence is incomplete. This
-avoids speculative tuning and preserves all safety constraints.
+No controller weights or spillback term were changed. The D08.05 follow-up
+tested an 81-second maximum-green cap against the original 120-second default
+on the same seeds and routes; all 20 KPI rows were identical. The current
+network has one valid green per signal, so phase weights and switching
+penalties cannot resolve the observed losses. Heavy evidence remains
+incomplete. This avoids speculative tuning and preserves all safety
+constraints.
 
 ## D07.06 — Queue evaluation implemented and exercised
 
