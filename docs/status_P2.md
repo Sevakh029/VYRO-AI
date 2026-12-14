@@ -52,3 +52,30 @@ The attached plan text was not present as a repository file; no Week 1 step-by-s
 |---|---|---|---|
 | D11.03 | full local run complete; release-candidate sign-off blocked | [d11_coverage_report.md](./d11_coverage_report.md) | Current `main` commit `5193a07`: 308 passed, 1 opt-in live SUMO/MQTT test skipped; source coverage 74%, controller 82%. This is not a release-candidate pass because D10.13 remains unverified. |
 | D11.04 | no blocking controller bug found in current test run | [d11_coverage_report.md](./d11_coverage_report.md) | No controller tests failed, so no controller behavior was changed. Reassess against a release candidate after D10.13 is complete. |
+
+## D12 P2
+
+| Step ID | Status | Evidence | Notes |
+|---|---|---|---|
+| D12.02 | available-source cross-check complete; full demo confirmation blocked | `dashboard/public/mvp-results.csv`; `results/tuning-d08-final/comparison.csv`; `dashboard/src/components/ComparisonPanel.jsx` | The panel's six-row comparison matches its public D04 CSV, but that sample disagrees with the latest tuning CSV on all three shared VYRO seeds. The official `results/mvp/`, `v0.4-mvp` tag, and per-demo telemetry CSV are unavailable. Other demo values are live telemetry, not experiment-CSV values; the displayed offline count is hard-coded to zero. |
+
+The public sample produces displayed means of fixed 9.20 s waiting / 26.47 s
+time loss and VYRO 8.88 s / 25.77 s (three normal seeds, 100-102). The latest
+normal tuning CSV covers seeds 100-109 and reports fixed 8.79 s / 25.69 s and
+VYRO 7.58 s / 23.16 s. Fixed rows for shared seeds 100-102 match exactly;
+VYRO rows do not. Do not present the public sample as the final MVP comparison.
+
+For the shared VYRO rows, public CSV → latest tuning CSV values are:
+
+- Seed 100: waiting 13.9511 → 6.0000 s; time loss 32.7828 → 22.1366 s;
+  duration 92.9422 → 82.2733 s.
+- Seed 101: waiting 5.6178 → 7.2622 s; time loss 20.4801 → 22.0011 s;
+  duration 74.6756 → 76.1800 s.
+- Seed 102: waiting 7.0622 → 5.7111 s; time loss 24.0593 → 21.3721 s;
+  duration 82.4111 → 79.7222 s.
+
+The other dashboard numbers are not experiment-CSV outputs: fleet/map/phase
+figures come from live messages, optional mock feeds are disabled by default,
+and “Offline vehicles” is currently hard-coded as zero. The demo seed control
+defaults to 100, but the backend records the scenario name as state metadata;
+it does not run that seed. No demo video or per-demo telemetry CSV was found.
