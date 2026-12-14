@@ -975,7 +975,7 @@ def main() -> None:
         action="store_true",
         help="use running Compose Mosquitto/backend/dashboard services",
     )
-    parser.add_argument("--seed", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=102)
     parser.add_argument("--policy", choices=("fixed", "vyro"), default="vyro")
     args = parser.parse_args()
     if args.live_seconds < 60 or not 10 <= args.broker_kill_after < args.live_seconds:
