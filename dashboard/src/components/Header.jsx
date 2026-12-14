@@ -1,4 +1,4 @@
-function Header({ status }) {
+function Header({ status, stale = false }) {
   return (
     <header className="header">
       <div className="brand">
@@ -8,6 +8,7 @@ function Header({ status }) {
       <div className="status" role="status">
         <span className={`status-dot status-dot-${status.tone}`} aria-hidden="true" />
         <span className="status-label">{status.label}</span>
+        {stale && <span className="stale-badge">Stale data</span>}
       </div>
     </header>
   )
