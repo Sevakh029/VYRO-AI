@@ -302,3 +302,22 @@ Export the canonical network's signal phases and controlled approaches/lanes:
 ```powershell
 python sim\export_signals.py sim\net\yerevan_v0.net.xml sim\signals.json
 ```
+
+## Controller decision latency
+
+Measure one `decide()` call per configured signal in a full sweep. The benchmark
+uses the canonical signal configuration and one synthetic queued vehicle per
+configured detector; it does not start SUMO, MQTT, or the backend.
+
+```powershell
+$env:PYTHONPATH = "controller\src"
+python sim\benchmark_decide.py --iterations 2000 --warmup-iterations 200
+```
+
+The JSON report includes p50, p95, and maximum sweep latency plus Python and
+host details. It exits unsuccessfully if the maximum is not strictly below
+100 ms; override the gate with `--threshold-ms` only for a separately specified
+acceptance threshold. The current development host measured p50 0.4175 ms,
+p95 0.6700 ms, and max 4.3552 ms over 2,000 iterations after 200 warmups for
+nine signals. This is not the presentation machine; run the command there
+before claiming its D09.06 gate is passed.

@@ -215,7 +215,14 @@ class PressureController:
 
         if not scored:
             return []
-        target = max(scored, key=lambda item: (item[0], -item[1]))[1]
+        target = max(
+            scored,
+            key=lambda item: (
+                item[0],
+                item[1] == current_phase,
+                -item[1],
+            ),
+        )[1]
         target = apply_safety(signal, target, current_phase, elapsed)
 
         phase = next(config for config in signal.phases if config.phase == target)

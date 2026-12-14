@@ -4,7 +4,7 @@ from vyro_controller import parse_signals_config
 from vyro_controller.decide import decide
 from vyro_controller.pressure import PhaseWaitTracker, PressureController
 from vyro_controller.state import SystemState
-from vyro_controller.types import Action
+from vyro_controller.types import Action, SignalConfig
 
 TIMESTAMP = datetime(2026, 11, 20, 10, tzinfo=UTC)
 SIGNALS = parse_signals_config(
@@ -29,7 +29,7 @@ SIGNALS = parse_signals_config(
 )
 
 
-def _two_green_config(*, max_green_s: float = 20) -> object:
+def _two_green_config(*, max_green_s: float = 20) -> SignalConfig:
     return parse_signals_config(
         {
             "signals": {
@@ -129,6 +129,47 @@ def test_phase_pressure_uses_only_relevant_approach_detectors() -> None:
 
     assert len(actions) == 1
     assert actions[0].phase == 0
+
+
+def test_decide_holds_current_green_when_detector_data_is_missing_or_empty() -> None:
+    for detector_counts in ({}, {"north": 0, "east": 0}):
+        state = SystemState(
+            "intersection-1",
+            1,
+            12,
+            detector_counts,
+            TIMESTAMP,
+        )
+
+        actions = decide(state, SIGNALS)
+
+        assert len(actions) == 1
+        assert actions[0].phase == state.phase_id
+        assert actions[0].reason == "hold_current_phase"
+
+
+def test_decide_responds_to_sudden_demand_shift_after_minimum_green() -> None:
+    before = SystemState(
+        "intersection-1",
+        0,
+        12,
+        {"north": 3, "east": 0},
+        TIMESTAMP,
+    )
+    after = SystemState(
+        "intersection-1",
+        0,
+        12,
+        {"north": 0, "east": 8},
+        TIMESTAMP + timedelta(seconds=1),
+    )
+
+    assert decide(before, SIGNALS)[0].phase == 0
+    actions = decide(after, SIGNALS)
+
+    assert len(actions) == 1
+    assert actions[0].phase == 1
+    assert actions[0].reason == "queue_pressure"
 
 
 def test_max_green_cap_starts_clearance_toward_demanded_green() -> None:

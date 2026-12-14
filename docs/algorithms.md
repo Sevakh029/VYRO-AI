@@ -33,7 +33,9 @@ selects the highest-pressure phase, subtracting the configured switching
 penalty (default 0.0) from alternatives. A demanded phase that exceeds its
 maximum wait can receive starvation priority. When the current green reaches
 its maximum-green cap (default 120 seconds), the controller can rotate to a
-demanded alternative in configured phase order.
+demanded alternative in configured phase order. On equal pressure, it prefers
+the current phase, then the lower phase index, avoiding arbitrary switches when
+detector counts are missing or all queues are empty.
 
 Every selected action is checked against the trusted signal configuration.
 The minimum-green duration and configured yellow/all-red clearance sequence

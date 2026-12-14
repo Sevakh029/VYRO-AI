@@ -91,11 +91,23 @@ def test_successful_tick_publishes_stub_action() -> None:
 def test_missing_and_stale_state_are_skipped() -> None:
     state = InMemoryTrafficState()
     publisher = FakePublisher()
-    orchestrator = BackendOrchestrator(state, publisher)
+    controller_calls: list[SystemState] = []
+    orchestrator = BackendOrchestrator(
+        state,
+        publisher,
+        controller=lambda system_state: controller_calls.append(system_state) or [],
+    )
     assert orchestrator.tick() == []
 
-    add_intersection(state, datetime.now(UTC) - timedelta(seconds=20))
-    assert orchestrator.tick() == []
+    now = datetime.now(UTC)
+    for timestamp in (
+        now - timedelta(seconds=20),
+        now + timedelta(seconds=1),
+    ):
+        add_intersection(state, timestamp)
+        assert orchestrator.tick() == []
+
+    assert controller_calls == []
     assert publisher.commands == []
 
 
