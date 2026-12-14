@@ -40,6 +40,7 @@ describe('useWebSocket', () => {
         vehicle_count: 2,
         mean_speed_mps: 8,
         stopped_vehicle_count: 1,
+        mean_waiting_time_s: 3,
         timestamp: new Date().toISOString(),
       })
     })
@@ -63,6 +64,7 @@ describe('useWebSocket', () => {
         vehicle_count: 3,
         mean_speed_mps: 7,
         stopped_vehicle_count: 1,
+        mean_waiting_time_s: 2,
         timestamp: new Date().toISOString(),
       })
     })
