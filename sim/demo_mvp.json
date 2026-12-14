@@ -1,0 +1,14 @@
+{
+  "name": "vyro-mvp-normal-10min",
+  "scenario": "normal",
+  "policy": "vyro",
+  "seed": 102,
+  "duration_seconds": 600,
+  "demand_period_seconds": 2.0,
+  "network_file": "sim/net/yerevan_v0.net.xml",
+  "signals_file": "sim/signals.json",
+  "routes_file": "sim/output/mvp-normal-seed102.rou.xml",
+  "additional_files": "sim/plans/yerevan_v0_webster.add.xml",
+  "tuning_evidence": "results/tuning-d07-final",
+  "tuning_matrix": "results/tuning-d07-final/matrix.csv"
+}
