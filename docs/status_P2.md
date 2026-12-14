@@ -45,3 +45,10 @@ The attached plan text was not present as a repository file; no Week 1 step-by-s
 | D10.04 | blocked; dashboard data-integrity fixes made | `dashboard/public/mvp-results.csv`; `dashboard/src/components/ComparisonPanel.jsx`; `dashboard/src/components/ComparisonPanel.test.jsx` | `results/mvp/` is absent, so the final-number audit cannot be completed. The checked-in dashboard CSV has six normal-scenario rows for seeds 100-102; it is not the final MVP result matrix. The panel now derives scenario/seed labels from validated rows and rejects blank or malformed metrics instead of coercing them to zero. |
 | D10.05 | blocked; no controller changes | D10.01 presentation-run issue log was not available | This task permits bug fixes only. Without the run log, changing controller behavior would be speculative. |
 | D10.06 | done | [mvp_limitations.md](./mvp_limitations.md) | Records baseline, tuning/held-out seed policy, heavy-scenario status, network and controller scope, and evidence still outstanding. |
+
+## D11 P2
+
+| Step ID | Status | Evidence | Notes |
+|---|---|---|---|
+| D11.03 | full local run complete; release-candidate sign-off blocked | [d11_coverage_report.md](./d11_coverage_report.md) | Current `main` commit `5193a07`: 308 passed, 1 opt-in live SUMO/MQTT test skipped; source coverage 74%, controller 82%. This is not a release-candidate pass because D10.13 remains unverified. |
+| D11.04 | no blocking controller bug found in current test run | [d11_coverage_report.md](./d11_coverage_report.md) | No controller tests failed, so no controller behavior was changed. Reassess against a release candidate after D10.13 is complete. |
