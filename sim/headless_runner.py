@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from vyro_controller.decide import decide
+from vyro_controller.estimator import estimate_queues
 from vyro_controller.pressure import PhaseWaitTracker
 from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
@@ -94,9 +95,14 @@ def run_headless(
     end_s: int = 300,
     additional_files: Path | None = None,
     evidence_dir: Path | None = None,
+    queue_evaluation_file: Path | None = None,
 ) -> HeadlessMetrics:
     if policy not in {"fixed", "vyro"}:
         raise ValueError("policy must be fixed or vyro")
+    if queue_evaluation_file is not None and policy != "vyro":
+        raise ValueError("queue evaluation requires the vyro policy")
+    if queue_evaluation_file is not None and queue_evaluation_file.exists():
+        raise FileExistsError(f"Refusing to overwrite queue evaluation: {queue_evaluation_file}")
     if not network_file.is_file():
         raise FileNotFoundError(network_file)
     if not routes_file.is_file():
@@ -129,6 +135,7 @@ def run_headless(
     ):
         raise FileExistsError(f"Refusing to overwrite simulation evidence in {directory}")
     is_traci = simulation.__name__.startswith("traci")
+    sumo_binary: Path | None = None
     if is_traci:
         sumo_home_value = os.getenv("SUMO_HOME")
         if not sumo_home_value:
@@ -144,6 +151,7 @@ def run_headless(
     else:
         version = simulation.getVersion()
     try:
+        queue_rows: list[tuple[float, str, str, int, int, int]] = []
         simulation_options = [
             "--net-file",
             str(network_file),
@@ -169,6 +177,8 @@ def run_headless(
                 str(additional_files),
             ])
         if is_traci:
+            if sumo_binary is None:
+                raise RuntimeError("SUMO executable was not resolved for the TraCI fallback")
             simulation.start([str(sumo_binary), *simulation_options])
             version = simulation.getVersion()
         else:
@@ -177,6 +187,7 @@ def run_headless(
             document = json.loads(signals_file.read_text(encoding="utf-8"))
             config = adapt_sumo_signal_records(document)[0]
             phase_wait_tracker = PhaseWaitTracker(max_elapsed_s=1.0)
+            queue_approaches: dict[str, list[tuple[str, str]]] = {}
             for record in document:
                 signal_id = record["signal_id"]
                 detector_ids = {
@@ -187,10 +198,41 @@ def run_headless(
                 for lane in detector_ids:
                     if lane not in simulation.lane.getIDList():
                         raise ValueError(f"lane {lane} is not present in the SUMO network")
+                if queue_evaluation_file is not None:
+                    approach_ids = record.get("approaches")
+                    lanes = record.get("lanes")
+                    if (
+                        not isinstance(approach_ids, list)
+                        or not isinstance(lanes, list)
+                        or not approach_ids
+                        or len(approach_ids) != len(lanes)
+                        or any(
+                            not isinstance(value, str) or not value
+                            for value in (*approach_ids, *lanes)
+                        )
+                    ):
+                        raise ValueError(
+                            f"signal {signal_id} must define equally sized "
+                            "approaches and lanes for queue evaluation"
+                        )
+                    if any(lane not in detector_ids for lane in lanes):
+                        raise ValueError(
+                            f"signal {signal_id} approach lane is not a configured detector"
+                        )
+                    queue_approaches[signal_id] = list(zip(approach_ids, lanes, strict=True))
+
+            if queue_evaluation_file is not None:
+                available_signals = set(simulation.trafficlight.getIDList())
+                missing_signals = set(queue_approaches) - available_signals
+                if missing_signals:
+                    raise ValueError(
+                        f"configured signals missing from SUMO: {sorted(missing_signals)}"
+                    )
 
             for _step in range(end_s):
                 simulation.simulationStep()
                 if policy == "vyro":
+                    time_s = float(simulation.simulation.getTime())
                     for record in document:
                         signal_id = record["signal_id"]
                         if signal_id not in simulation.trafficlight.getIDList():
@@ -217,17 +259,37 @@ def run_headless(
                             time_in_phase_s=max(elapsed_in_phase, 0.0),
                             detector_counts=counts,
                             timestamp=datetime.fromtimestamp(
-                                simulation.simulation.getTime(),
+                                time_s,
                                 UTC,
                             ),
                         )
                         state = phase_wait_tracker.update(state, config[signal_id])
+                        estimates = (
+                            estimate_queues(state) if queue_evaluation_file is not None else {}
+                        )
                         for action in decide(state, config):
                             if action.phase != current:
                                 simulation.trafficlight.setPhase(signal_id, action.phase)
                             simulation.trafficlight.setPhaseDuration(
                                 signal_id, action.hold_s
                             )
+                        if queue_evaluation_file is not None:
+                            for approach_id, lane_id in queue_approaches[signal_id]:
+                                estimated = estimates.get(lane_id, 0)
+                                actual = sum(
+                                    simulation.vehicle.getSpeed(vehicle_id) <= 0.1
+                                    for vehicle_id in simulation.lane.getLastStepVehicleIDs(lane_id)
+                                )
+                                queue_rows.append(
+                                    (
+                                        time_s,
+                                        signal_id,
+                                        approach_id,
+                                        estimated,
+                                        actual,
+                                        abs(estimated - actual),
+                                    )
+                                )
         finally:
             simulation.close()
 
@@ -262,6 +324,21 @@ def run_headless(
             "SUMO arrived-trip count does not match loaded trips: "
             f"{metrics['arrived']} != {completion['loaded']}"
         )
+    if queue_evaluation_file is not None:
+        queue_evaluation_file.parent.mkdir(parents=True, exist_ok=True)
+        with queue_evaluation_file.open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(
+                (
+                    "time_s",
+                    "signal_id",
+                    "approach_id",
+                    "estimated_queue",
+                    "actual_queue",
+                    "absolute_error",
+                )
+            )
+            writer.writerows(queue_rows)
     return {
         "waiting": waiting,
         "timeLoss": time_loss,

@@ -129,6 +129,27 @@ three are means over all trips in a complete run; `arrived` is their count.
 Metric generation rejects missing or negative arrivals rather than averaging a
 partial run.
 
+Evaluate per-approach queue estimates against SUMO's independently counted
+halted vehicles using a tuning seed:
+
+```powershell
+python sim\evaluate_queue_estimates.py `
+  --network sim\net\yerevan_v0.net.xml `
+  --routes results\tuning\routes\normal_seed100.rou.xml `
+  --signals sim\signals.json `
+  --seed 100 `
+  --policy vyro `
+  --end 1800 `
+  --output results\tuning\queue-estimates\normal_vyro_seed100.csv
+```
+
+The CSV records the simulation time, signal, approach, estimated count, actual
+count, and absolute error. Actual count is computed from vehicle speeds at or
+below 0.1 m/s; it is only used by this `sim/` evaluation tool, never by the
+controller. A zero error here confirms consistency with the simulated detector
+count definition, not real-world sensor accuracy. The command accepts tuning
+seeds only and refuses to overwrite an existing output file.
+
 Load the additional file in SUMO with:
 
 ```powershell
