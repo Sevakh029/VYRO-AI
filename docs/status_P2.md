@@ -37,3 +37,11 @@ The attached plan text was not present as a repository file; no Week 1 step-by-s
 | D09.04 | done | `controller/tests/test_decide.py`; `backend/tests/test_orchestrator.py`; `controller/tests/test_import_boundaries.py` | Covers missing detector counts, zero vehicles, sudden demand shifts, and stale/future states skipped before controller invocation. |
 | D09.05 | fixed | `controller/src/vyro_controller/pressure.py`; `controller/tests/test_decide.py` | Equal pressure now favors the current green phase, preventing phase-number tie-breaking from switching when data is missing or queues are empty. Safety timing and clearances are unchanged. |
 | D09.06 | local check passed; presentation machine pending | `sim/benchmark_decide.py`; `sim/README.md` | Nine-signal sweep: p50 0.4175 ms, p95 0.6700 ms, max 4.3552 ms over 2,000 iterations after 200 warmups on the development host. The user confirmed the presentation machine is different; its check remains outstanding. |
+
+## D10 P2
+
+| Step ID | Status | Evidence | Notes |
+|---|---|---|---|
+| D10.04 | blocked; dashboard data-integrity fixes made | `dashboard/public/mvp-results.csv`; `dashboard/src/components/ComparisonPanel.jsx`; `dashboard/src/components/ComparisonPanel.test.jsx` | `results/mvp/` is absent, so the final-number audit cannot be completed. The checked-in dashboard CSV has six normal-scenario rows for seeds 100-102; it is not the final MVP result matrix. The panel now derives scenario/seed labels from validated rows and rejects blank or malformed metrics instead of coercing them to zero. |
+| D10.05 | blocked; no controller changes | D10.01 presentation-run issue log was not available | This task permits bug fixes only. Without the run log, changing controller behavior would be speculative. |
+| D10.06 | done | [mvp_limitations.md](./mvp_limitations.md) | Records baseline, tuning/held-out seed policy, heavy-scenario status, network and controller scope, and evidence still outstanding. |
