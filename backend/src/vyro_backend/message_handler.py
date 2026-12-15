@@ -49,6 +49,8 @@ class MQTTMessageHandler:
         self.rate_limiter = RateLimiter()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_lock = Lock()
+        self._metrics_lock = Lock()
+        self._ingestion_metrics: dict[str, dict[str, int]] = {}
 
     def activate(self, loop: asyncio.AbstractEventLoop) -> None:
         with self._loop_lock:
@@ -59,12 +61,14 @@ class MQTTMessageHandler:
             self._loop = None
 
     def __call__(self, topic: str, payload: bytes) -> bool | str:
+        self._record_ingestion(topic, "received")
         if len(payload) > MAX_PAYLOAD_BYTES:
             logger.warning("Rejected oversized MQTT message for topic %s", topic)
             if self.sqlite_logger is not None:
                 self.sqlite_logger.log_async(
                     topic, payload, valid=False, error="oversized payload"
                 )
+            self._record_ingestion(topic, "rejected")
             return False
         if not self.rate_limiter.allow():
             logger.warning("Rejected MQTT message for topic %s due to rate limit", topic)
@@ -72,6 +76,7 @@ class MQTTMessageHandler:
                 self.sqlite_logger.log_async(
                     topic, payload, valid=False, error="rate limit exceeded"
                 )
+            self._record_ingestion(topic, "rejected")
             return False
         schema = MESSAGE_SCHEMAS.get(topic)
         if schema is None:
@@ -79,6 +84,7 @@ class MQTTMessageHandler:
                 self.sqlite_logger.log_async(
                     topic, payload, valid=False, error="unsupported topic"
                 )
+            self._record_ingestion(topic, "rejected")
             logger.warning("Rejected MQTT message for unsupported topic %s", topic)
             return False
 
@@ -89,6 +95,7 @@ class MQTTMessageHandler:
                 self.sqlite_logger.log_async(
                     topic, payload, valid=False, error="schema validation failed"
                 )
+            self._record_ingestion(topic, "rejected")
             logger.warning(
                 "Rejected invalid MQTT message for topic %s (%d validation errors)",
                 topic,
@@ -100,6 +107,7 @@ class MQTTMessageHandler:
                 self.sqlite_logger.log_async(
                     topic, payload, valid=False, error="vehicle state rejected"
                 )
+            self._record_ingestion(topic, "rejected")
             logger.warning("Rejected off-network or impossible vehicle state")
             return False
         if self.sqlite_logger is not None:
@@ -122,7 +130,6 @@ class MQTTMessageHandler:
                 (monotonic() - ack_started) * 1000,
             )
 
-        message_data = message.model_dump(mode="json", by_alias=True)
         if self.traffic_state is not None:
             if isinstance(message, VehicleState):
                 self.traffic_state.receive_vehicle(message)
@@ -132,14 +139,36 @@ class MQTTMessageHandler:
                 self.traffic_state.receive_command(message)
         with self._loop_lock:
             loop = self._loop
-            if loop is not None and loop.is_running():
-                loop.call_soon_threadsafe(self._schedule_broadcast, topic, message_data)
+            if (
+                loop is not None
+                and loop.is_running()
+                and self.websocket_manager.has_connections
+            ):
+                message_data = message.model_dump(mode="json", by_alias=True)
+                loop.call_soon_threadsafe(
+                    self._schedule_broadcast,
+                    topic,
+                    message_data,
+                )
         entity_id = getattr(message, "vehicle_id", None) or getattr(
             message, "signal_id", None
         ) or getattr(
             message, "intersection_id", None
         )
+        self._record_ingestion(topic, "accepted")
         return entity_id or True
+
+    def _record_ingestion(self, topic: str, outcome: str) -> None:
+        with self._metrics_lock:
+            metrics = self._ingestion_metrics.setdefault(
+                topic,
+                {"received": 0, "accepted": 0, "rejected": 0},
+            )
+            metrics[outcome] += 1
+
+    def ingestion_snapshot(self) -> dict[str, dict[str, int]]:
+        with self._metrics_lock:
+            return {topic: dict(values) for topic, values in self._ingestion_metrics.items()}
 
     def _schedule_broadcast(self, topic: str, message: dict[str, object]) -> None:
         asyncio.create_task(self.websocket_manager.broadcast({**message, "topic": topic}))

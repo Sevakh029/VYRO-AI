@@ -87,6 +87,29 @@ PYTHONPATH=backend/src python -m uvicorn vyro_backend.app:app --host 127.0.0.1 -
 
 Check it at <http://127.0.0.1:8000/health>.
 
+For a complete Windows demo startup, set `SUMO_HOME`, copy and configure
+`.env`, then run:
+
+```powershell
+$env:SUMO_HOME = "C:\Program Files (x86)\SUMO"
+.\scripts\start_mvp.ps1
+```
+
+The script reads `scripts/demo_config.json`, starts and health-checks the
+Compose services, launches the SUMO bridge, explicitly activates the configured
+policy through `/scenario`, and runs full live smoke acceptance. It fails unless
+all configured signals have fresh telemetry, decisions, MQTT command/ACK pairs,
+and matching WebSocket-delivered command/ACK pairs. Stop the bridge and stack
+with `.\scripts\start_mvp.ps1 -Stop`.
+For a complete unattended run through the configured simulation end, use
+`.\scripts\start_mvp.ps1 -WaitForCompletion`; it waits for SUMO to finish and
+stops the orchestrator immediately so it cannot publish against ended simulation
+state. The Compose stack remains available until `-Stop` is run.
+Each invocation stores startup metadata, smoke output, and bridge logs in its
+own `sim/output/mvp-startup/<run-id>/` directory. Docker runtime dependencies
+are pinned in `backend/requirements.lock`; container base images and Mosquitto
+are pinned by digest.
+
 Run the MQTT hello-world pair in separate terminals:
 
 ```powershell

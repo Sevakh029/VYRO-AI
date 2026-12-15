@@ -124,6 +124,16 @@ async def command_latency_metrics() -> dict[str, object]:
     return command_latency.snapshot()
 
 
+@app.get("/metrics/ingestion")
+async def ingestion_metrics() -> dict[str, dict[str, int]]:
+    return mqtt_message_handler.ingestion_snapshot()
+
+
+@app.get("/metrics/persistence")
+async def persistence_metrics() -> dict[str, object]:
+    return sqlite_message_logger.metrics_snapshot()
+
+
 @app.post("/scenario")
 async def scenario(request: ScenarioRequest) -> dict[str, object]:
     status = "stopped"

@@ -1,0 +1,10 @@
+{
+  "schema_version": "0.1",
+  "scenario": "normal",
+  "seed": 100,
+  "policy": "vyro",
+  "demo_duration_s": 600,
+  "controller_config": "controller/config_mvp.yaml",
+  "network": "sim/net/yerevan_v0.net.xml",
+  "signals": "sim/signals.json"
+}

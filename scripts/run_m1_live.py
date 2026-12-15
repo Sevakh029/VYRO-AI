@@ -17,10 +17,14 @@ import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
-from typing import TextIO
+from typing import Protocol, TextIO
 
 ROOT = Path(__file__).resolve().parents[1]
 STATUS_PERSISTENCE_GRACE_S = 15
+
+
+class _ProcessStatus(Protocol):
+    def poll(self) -> int | None: ...
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -46,6 +50,37 @@ def _wait_for_backend(deadline: float) -> None:
         except (OSError, urllib.error.URLError, json.JSONDecodeError):
             time.sleep(0.5)
     raise TimeoutError("backend did not become healthy and connect to MQTT")
+
+
+def _wait_for_bridge_ready(
+    process: _ProcessStatus,
+    bridge_log: Path,
+    deadline: float,
+) -> None:
+    while time.monotonic() < deadline:
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise RuntimeError(
+                f"SUMO bridge exited before MQTT readiness with code {exit_code}; "
+                f"inspect {bridge_log}"
+            )
+        try:
+            ready = any(
+                "bridge_tick" in line and "mqtt_connected=True" in line
+                for line in bridge_log.read_text(
+                    encoding="utf-8",
+                    errors="replace",
+                ).splitlines()
+            )
+        except OSError:
+            ready = False
+        if ready:
+            return
+        time.sleep(0.1)
+    raise TimeoutError(
+        f"SUMO bridge did not publish a connected tick before the readiness "
+        f"deadline; inspect {bridge_log}"
+    )
 
 
 def _sanitize_text(text: str, env: dict[str, str]) -> str:
@@ -417,6 +452,25 @@ def _wait_for_compose_services(deadline: float) -> None:
             return
         time.sleep(1)
     raise TimeoutError("Compose services did not become healthy and running")
+
+
+def _restore_compose_broker() -> None:
+    result = subprocess.run(
+        ["docker", "compose", "up", "-d", "mosquitto"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Unable to restore Compose Mosquitto after fallback test: "
+            f"{result.stderr.strip()}"
+        )
+    deadline = time.monotonic() + 120
+    _wait_for_compose_services(deadline)
+    _wait_for_backend(deadline)
 
 
 def _verify_docker_signal_configuration(expected_signals: set[str]) -> None:
@@ -1125,6 +1179,10 @@ def main() -> None:
     live_started_at: float | None = None
     compose_log_since: str | None = None
     summary: dict[str, object] | None = None
+    broker_restoration: dict[str, object] = {
+        "attempted": False,
+        "status": "not_required",
+    }
     policy_started = False
     try:
         if args.docker_services:
@@ -1241,6 +1299,7 @@ def main() -> None:
         healthy_started_at = datetime.now(UTC)
         healthy_started_text = healthy_started_at.isoformat()
         compose_log_since = healthy_started_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        _stop_policy(seed=args.seed, policy=args.policy)
         processes["bridge"] = subprocess.Popen(
             bridge_command,
             cwd=ROOT,
@@ -1249,6 +1308,11 @@ def main() -> None:
             stderr=subprocess.STDOUT,
         )
         live_started_at = time.monotonic()
+        _wait_for_bridge_ready(
+            processes["bridge"],
+            output / "bridge.log",
+            time.monotonic() + 30,
+        )
         _start_policy(seed=args.seed, policy=args.policy)
         policy_started = True
 
@@ -1495,6 +1559,25 @@ def main() -> None:
         _sanitize_logs(output, env)
         compose_evidence_error: str | None = None
         if args.docker_services:
+            if broker_exit_code is not None:
+                broker_restoration["attempted"] = True
+                try:
+                    _restore_compose_broker()
+                    broker_restoration["status"] = "healthy"
+                except (
+                    OSError,
+                    RuntimeError,
+                    subprocess.SubprocessError,
+                    TimeoutError,
+                ) as exc:
+                    broker_restoration.update(
+                        status="failed",
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                    print(
+                        f"ERROR: unable to restore Compose broker: {exc}",
+                        file=sys.stderr,
+                    )
             try:
                 _capture_compose_evidence(
                     output,
@@ -1534,6 +1617,7 @@ def main() -> None:
                 if broker_stop_requested_text is not None
                 else None
             ),
+            "broker_restoration": broker_restoration,
             "simulation_time_at_stop_request": simulation_time_at_stop_request,
             "process_exit_codes": {
                 name: (
@@ -1551,6 +1635,7 @@ def main() -> None:
             encoding="utf-8",
         )
         if summary is not None:
+            summary["broker_restoration"] = broker_restoration
             if args.docker_services:
                 summary["sqlite_persistence_metrics"] = (
                     _sqlite_persistence_metrics(output / "backend.log")
@@ -1579,10 +1664,15 @@ def main() -> None:
                     for key in ("published", "acknowledged", "terminal_statuses")
                 },
                 "fallback_signals": summary["fallback_signals"],
+                "broker_restoration": summary["broker_restoration"],
                 "sqlite_persistence_metrics": summary.get(
                     "sqlite_persistence_metrics"
                 ),
             }, indent=2, sort_keys=True))
+        if summary is not None and broker_restoration["status"] == "failed":
+            raise RuntimeError(
+                "Compose broker recovery failed; see diagnostics.json for details"
+            )
 
 
 if __name__ == "__main__":

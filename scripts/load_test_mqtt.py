@@ -1,0 +1,621 @@
+"""Measure an isolated sustained MQTT load window against the live backend."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import paho.mqtt.client as mqtt
+from paho.mqtt.client import CallbackAPIVersion, Client
+
+ROOT = Path(__file__).resolve().parents[1]
+TOPIC = "vyro/v1/vehicle/state"
+VEHICLES_PER_LOAD_RUN = 200
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def get_json(url: str) -> dict[str, Any]:
+    with urllib.request.urlopen(url, timeout=3) as response:
+        return json.loads(response.read())
+
+
+def load_mqtt_credentials() -> tuple[str, str]:
+    env_file = ROOT / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, value = line.split("=", 1)
+                if key.strip() in {"MQTT_USERNAME", "MQTT_PASSWORD"}:
+                    if not os.getenv(key.strip()):
+                        os.environ[key.strip()] = value.strip().strip("\"'")
+    username = os.getenv("MQTT_USERNAME")
+    password = os.getenv("MQTT_PASSWORD")
+    if not username or not password:
+        raise RuntimeError(
+            "MQTT credentials are missing; define MQTT_USERNAME and MQTT_PASSWORD "
+            "in the environment or project .env file"
+        )
+    return username, password
+
+
+def _docker_python(script: str) -> dict[str, Any]:
+    encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    try:
+        result = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "vyro-backend",
+                "python",
+                "-c",
+                f"import base64;exec(base64.b64decode('{encoded}'))",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Unable to query the backend container: {exc}") from exc
+    if result.returncode:
+        raise RuntimeError(
+            "Backend container query failed: "
+            + (result.stderr.strip() or f"exit code {result.returncode}")
+        )
+    try:
+        return json.loads(result.stdout.strip())
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Backend container query returned invalid JSON") from exc
+
+
+def sqlite_run_counts(run_id: str) -> dict[str, int]:
+    script = f"""
+import json, sqlite3
+c=sqlite3.connect('/app/data/vyro_messages.db')
+row=c.execute(
+ 'select count(*), coalesce(sum(valid),0), coalesce(sum(case when valid=0 then 1 else 0 end),0) '
+ 'from received_messages where topic=? and cast(payload as text) like ?',
+ ('{TOPIC}', '%{run_id}-%')
+).fetchone()
+print(json.dumps({{'persisted': row[0], 'accepted': row[1], 'rejected': row[2]}}))
+"""
+    return _docker_python(script)
+
+
+def sqlite_command_counts(since: str) -> dict[str, Any]:
+    script = f"""
+import json, sqlite3
+c=sqlite3.connect('/app/data/vyro_messages.db')
+published=c.execute(
+'select count(*) from published_commands where published_at>=?',
+('{since}',)
+).fetchone()[0]
+acks=c.execute(
+'select count(*) from received_acknowledgments where received_at>=?',
+('{since}',)
+).fetchone()[0]
+statuses=c.execute(
+'select status,count(*) from acknowledgement_statuses '
+'where timestamp>=? group by status',
+('{since}',)
+).fetchall()
+print(json.dumps({{'published_commands': published,
+'received_acks': acks, 'statuses': dict(statuses)}}))
+"""
+    return _docker_python(script)
+
+
+def docker_resources() -> dict[str, Any]:
+    try:
+        result = subprocess.run(
+            [
+                "docker",
+                "stats",
+                "--no-stream",
+                "--format",
+                "{{.Name}},{{.CPUPerc}},{{.MemUsage}}",
+                "vyro-backend",
+                "vyro-mosquitto",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode == 0:
+            return {"raw": result.stdout.strip()}
+        return {"error": result.stderr.strip()}
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"error": str(exc)}
+
+
+def backend_drain_completed(
+    *,
+    expected_messages: int,
+    broker_delivered: int,
+    backend_received: int,
+    sqlite_persisted: int,
+    queue_depth: int,
+    stable_empty_queue_samples: int,
+) -> bool:
+    return (
+        broker_delivered >= expected_messages
+        and backend_received >= expected_messages
+        and sqlite_persisted >= expected_messages
+        and queue_depth == 0
+        and stable_empty_queue_samples >= 3
+    )
+
+
+def backend_acceptance_passed(
+    *,
+    drain_completed: bool,
+    requested: int,
+    queued: int,
+    pubacks: int,
+    broker_delivered: int,
+    backend_received: int,
+    backend_accepted: int,
+    backend_rejected: int,
+    sqlite_persisted: int,
+    sqlite_accepted: int,
+    sqlite_rejected: int,
+    publish_failures: int,
+) -> bool:
+    return (
+        drain_completed
+        and queued == requested
+        and pubacks == queued
+        and broker_delivered == pubacks
+        and backend_received == pubacks
+        and backend_accepted == pubacks
+        and backend_rejected == 0
+        and sqlite_persisted == pubacks
+        and sqlite_accepted == pubacks
+        and sqlite_rejected == 0
+        and publish_failures == 0
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--duration-s", type=float, default=60.0)
+    parser.add_argument("--rate", type=float, default=1500.0)
+    parser.add_argument("--drain-timeout-s", type=float, default=180.0)
+    parser.add_argument("--host", default=os.getenv("MQTT_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=int(os.getenv("MQTT_PORT", "1884")))
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=ROOT / "sim" / "output" / "mvp-load-test" / "load-summary.json",
+    )
+    parser.add_argument(
+        "--raw-output",
+        type=Path,
+        default=ROOT / "sim" / "output" / "mvp-load-test" / "load-raw.jsonl",
+    )
+    args = parser.parse_args()
+    if args.duration_s <= 0 or args.rate <= 0 or args.drain_timeout_s <= 0:
+        parser.error("--duration-s, --rate, and --drain-timeout-s must be positive")
+
+    username, password = load_mqtt_credentials()
+    run_id = f"load-{uuid.uuid4().hex}"
+    connected = threading.Event()
+    publisher_connected = threading.Event()
+    connection_errors: list[str] = []
+    counts_lock = threading.Lock()
+    pubacks = 0
+    broker_delivered = 0
+
+    subscriber = Client(
+        CallbackAPIVersion.VERSION2,
+        client_id=f"vyro-load-subscriber-{uuid.uuid4().hex[:12]}",
+        clean_session=True,
+    )
+    publisher = Client(
+        CallbackAPIVersion.VERSION2,
+        client_id=f"vyro-load-publisher-{uuid.uuid4().hex[:12]}",
+        clean_session=True,
+    )
+    publisher.max_queued_messages_set(5000)
+    if username:
+        subscriber.username_pw_set(username, password)
+        publisher.username_pw_set(username, password)
+
+    def on_connect(
+        client: Client,
+        userdata: object,
+        flags: object,
+        reason_code: object,
+        properties: object,
+    ) -> None:
+        del userdata, flags, properties
+        if getattr(reason_code, "is_failure", False):
+            connection_errors.append(f"observer MQTT connect rejected: {reason_code}")
+            connected.set()
+            return
+        result, _ = client.subscribe(TOPIC, qos=0)
+        if result != mqtt.MQTT_ERR_SUCCESS:
+            connection_errors.append(
+                f"observer MQTT subscribe failed with code {result}"
+            )
+            connected.set()
+
+    def on_subscribe(
+        client: object,
+        userdata: object,
+        mid: int,
+        reason_codes: list[object],
+        properties: object,
+    ) -> None:
+        del client, userdata, mid, properties
+        if any(getattr(reason, "is_failure", False) for reason in reason_codes):
+            connection_errors.append(
+                "broker rejected the load-test observer subscription"
+            )
+        connected.set()
+
+    def on_publisher_connect(
+        client: object,
+        userdata: object,
+        flags: object,
+        reason_code: object,
+        properties: object,
+    ) -> None:
+        del client, userdata, flags, properties
+        if getattr(reason_code, "is_failure", False):
+            connection_errors.append(f"publisher MQTT connect rejected: {reason_code}")
+        publisher_connected.set()
+
+    def on_sub_message(client: object, userdata: object, message: object) -> None:
+        nonlocal broker_delivered
+        del client, userdata
+        if run_id.encode("ascii") + b"-" in bytes(message.payload):
+            with counts_lock:
+                broker_delivered += 1
+
+    def on_publish(
+        client: object,
+        userdata: object,
+        mid: int,
+        reason_code: object,
+        properties: object,
+    ) -> None:
+        nonlocal pubacks
+        del client, userdata, mid, properties
+        if not getattr(reason_code, "is_failure", False):
+            with counts_lock:
+                pubacks += 1
+
+    subscriber.on_connect = on_connect
+    subscriber.on_subscribe = on_subscribe
+    subscriber.on_message = on_sub_message
+    publisher.on_connect = on_publisher_connect
+    publisher.on_publish = on_publish
+    subscriber.connect(args.host, args.port, keepalive=10)
+    subscriber.loop_start()
+    if not connected.wait(10) or connection_errors:
+        error = "; ".join(connection_errors) or "subscription timed out"
+        raise RuntimeError(f"load-test observer could not subscribe: {error}")
+
+    publisher.connect(args.host, args.port, keepalive=10)
+    publisher.loop_start()
+    if not publisher_connected.wait(10) or connection_errors:
+        error = "; ".join(connection_errors) or "publisher connection timed out"
+        raise RuntimeError(f"load-test publisher could not connect: {error}")
+
+    before_ingestion = get_json("http://127.0.0.1:8000/metrics/ingestion").get(TOPIC, {})
+    before_persistence = get_json("http://127.0.0.1:8000/metrics/persistence")
+    before_command_latency = get_json("http://127.0.0.1:8000/metrics/command-latency")
+    started_at = utc_now()
+    commands_before = sqlite_command_counts(started_at)
+    resource_samples: list[dict[str, Any]] = []
+    raw_samples: list[dict[str, Any]] = []
+    start = time.monotonic()
+    deadline = start + args.duration_s
+    interval = 1.0 / args.rate
+    next_send = start
+    requested = 0
+    queued_for_publish = 0
+    publish_failures = 0
+    max_queue_depth_during_window = 0
+    next_sample = start
+
+    while time.monotonic() < deadline:
+        now = time.monotonic()
+        if now >= next_sample:
+            sample = {
+                "elapsed_s": round(now - start, 3),
+                "ingestion": get_json("http://127.0.0.1:8000/metrics/ingestion").get(TOPIC, {}),
+                "persistence": get_json("http://127.0.0.1:8000/metrics/persistence"),
+                "resources": docker_resources(),
+            }
+            raw_samples.append(sample)
+            resource_samples.append(sample["resources"])
+            max_queue_depth_during_window = max(
+                max_queue_depth_during_window,
+                int(sample["persistence"].get("queue_depth", 0)),
+            )
+            next_sample = now + 5.0
+        if now < next_send:
+            time.sleep(min(next_send - now, 0.002))
+            continue
+        payload = {
+            "vehicle_id": f"{run_id}-{requested % VEHICLES_PER_LOAD_RUN:03d}",
+            "latitude": 40.205,
+            "longitude": 44.492,
+            "speed_mps": 5.0,
+            "heading_deg": 0.0,
+            "timestamp": utc_now(),
+            "schema_version": "0.2",
+        }
+        result = publisher.publish(TOPIC, json.dumps(payload), qos=1)
+        requested += 1
+        if result.rc == mqtt.MQTT_ERR_SUCCESS:
+            queued_for_publish += 1
+        else:
+            publish_failures += 1
+        next_send += interval
+
+    elapsed = time.monotonic() - start
+    window_ended = time.monotonic()
+    ingestion_at_window_end = get_json(
+        "http://127.0.0.1:8000/metrics/ingestion"
+    ).get(TOPIC, {})
+    with counts_lock:
+        broker_delivered_at_window_end = broker_delivered
+        puback_count_at_window_end = pubacks
+    publish_deadline = time.monotonic() + 30
+    while time.monotonic() < publish_deadline:
+        with counts_lock:
+            if pubacks >= queued_for_publish:
+                break
+        time.sleep(0.05)
+
+    drain_started = time.monotonic()
+    drain_deadline = drain_started + args.drain_timeout_s
+    ingestion_after = ingestion_at_window_end
+    persistence_after = get_json("http://127.0.0.1:8000/metrics/persistence")
+    stable_empty_queue_samples = 0
+    with counts_lock:
+        expected_backend_messages = pubacks
+    while time.monotonic() < drain_deadline:
+        ingestion_after = get_json(
+            "http://127.0.0.1:8000/metrics/ingestion"
+        ).get(TOPIC, {})
+        persistence_after = get_json(
+            "http://127.0.0.1:8000/metrics/persistence"
+        )
+        received_delta = int(ingestion_after.get("received", 0)) - int(
+            before_ingestion.get("received", 0)
+        )
+        if persistence_after.get("queue_depth") == 0:
+            stable_empty_queue_samples += 1
+        else:
+            stable_empty_queue_samples = 0
+        with counts_lock:
+            delivered_count = broker_delivered
+        if (
+            delivered_count >= expected_backend_messages
+            and received_delta >= expected_backend_messages
+            and stable_empty_queue_samples >= 3
+        ):
+            break
+        time.sleep(1)
+
+    received_delta = int(ingestion_after.get("received", 0)) - int(
+        before_ingestion.get("received", 0)
+    )
+    ingestion_after = get_json("http://127.0.0.1:8000/metrics/ingestion").get(TOPIC, {})
+    received_delta = int(ingestion_after.get("received", 0)) - int(
+        before_ingestion.get("received", 0)
+    )
+    accepted_delta = int(ingestion_after.get("accepted", 0)) - int(
+        before_ingestion.get("accepted", 0)
+    )
+    rejected_delta = int(ingestion_after.get("rejected", 0)) - int(
+        before_ingestion.get("rejected", 0)
+    )
+    command_latency_after = get_json("http://127.0.0.1:8000/metrics/command-latency")
+    commands_after = sqlite_command_counts(started_at)
+    run_database = sqlite_run_counts(run_id)
+    after_resources = docker_resources()
+    persisted_run = int(run_database["persisted"])
+
+    with counts_lock:
+        delivered_count = broker_delivered
+        puback_count = pubacks
+    backend_drain_ok = backend_drain_completed(
+        expected_messages=expected_backend_messages,
+        broker_delivered=delivered_count,
+        backend_received=received_delta,
+        sqlite_persisted=persisted_run,
+        queue_depth=int(persistence_after.get("queue_depth", -1)),
+        stable_empty_queue_samples=stable_empty_queue_samples,
+    )
+    drain_error = None
+    if not backend_drain_ok:
+        drain_error = (
+            "backend did not receive and persist all broker-delivered run "
+            f"messages before the drain deadline (broker={delivered_count}/"
+            f"{expected_backend_messages}, received={received_delta}/"
+            f"{expected_backend_messages}, persisted={persisted_run}/"
+            f"{expected_backend_messages}, queue_depth="
+            f"{persistence_after.get('queue_depth')}, "
+            f"stable_empty_samples={stable_empty_queue_samples})"
+        )
+    backend_acceptance = backend_acceptance_passed(
+        drain_completed=backend_drain_ok,
+        requested=requested,
+        queued=queued_for_publish,
+        pubacks=puback_count,
+        broker_delivered=delivered_count,
+        backend_received=received_delta,
+        backend_accepted=accepted_delta,
+        backend_rejected=rejected_delta,
+        sqlite_persisted=persisted_run,
+        sqlite_accepted=int(run_database["accepted"]),
+        sqlite_rejected=int(run_database["rejected"]),
+        publish_failures=publish_failures,
+    )
+    backend_completion_time_s = round(time.monotonic() - window_ended, 3)
+
+    recovery_id = f"recovery-{uuid.uuid4().hex}"
+    recovery_payloads = []
+    for index in range(10):
+        payload = {
+            "vehicle_id": f"{recovery_id}-{index}",
+            "latitude": 40.205,
+            "longitude": 44.492,
+            "speed_mps": 5.0,
+            "heading_deg": 0.0,
+            "timestamp": utc_now(),
+            "schema_version": "0.2",
+        }
+        recovery_payloads.append(publisher.publish(TOPIC, json.dumps(payload), qos=1))
+    recovery_deadline = time.monotonic() + 30
+    recovery_db: dict[str, int] = {}
+    while time.monotonic() < recovery_deadline:
+        recovery_db = sqlite_run_counts(recovery_id)
+        if recovery_db["accepted"] >= 10:
+            break
+        time.sleep(0.5)
+    publisher.disconnect()
+    publisher.loop_stop()
+    subscriber.disconnect()
+    subscriber.loop_stop()
+
+    received_delta = int(ingestion_after.get("received", 0)) - int(
+        before_ingestion.get("received", 0)
+    )
+    accepted_delta = int(ingestion_after.get("accepted", 0)) - int(
+        before_ingestion.get("accepted", 0)
+    )
+    rejected_delta = int(ingestion_after.get("rejected", 0)) - int(
+        before_ingestion.get("rejected", 0)
+    )
+    summary = {
+        "run_id": run_id,
+        "started_at_utc": started_at,
+        "measurement_duration_s": round(elapsed, 3),
+        "requested_rate_msg_s": args.rate,
+        "publisher_requested_messages": requested,
+        "publisher_queued_messages": queued_for_publish,
+        "publisher_submission_failure_count": max(
+            0,
+            requested - queued_for_publish,
+        ),
+        "publisher_call_rate_msg_s": round(requested / elapsed, 3),
+        "vehicle_identity_count": min(VEHICLES_PER_LOAD_RUN, requested),
+        "publisher_actual_rate_msg_s": round(
+            puback_count_at_window_end / elapsed,
+            3,
+        ),
+        "publisher_puback_messages": puback_count,
+        "publisher_puback_messages_at_window_end": puback_count_at_window_end,
+        "publisher_failure_count": publish_failures,
+        "publisher_missing_puback_count": max(
+            0,
+            queued_for_publish - puback_count,
+        ),
+        "publisher_acknowledged_rate_during_window_msg_s": round(
+            puback_count_at_window_end / elapsed,
+            3,
+        ),
+        "broker_observer_rate_during_window_msg_s": round(
+            broker_delivered_at_window_end / elapsed,
+            3,
+        ),
+        "broker_observer_delivered_at_window_end": broker_delivered_at_window_end,
+        "broker_delivered_run_messages": delivered_count,
+        "backend_received_during_measurement": int(
+            ingestion_at_window_end.get("received", 0)
+        )
+        - int(before_ingestion.get("received", 0)),
+        "backend_accepted_during_measurement": int(
+            ingestion_at_window_end.get("accepted", 0)
+        )
+        - int(before_ingestion.get("accepted", 0)),
+        "backend_rejected_during_measurement": int(
+            ingestion_at_window_end.get("rejected", 0)
+        )
+        - int(before_ingestion.get("rejected", 0)),
+        "backend_ingress_rate_during_measurement_msg_s": round(
+            (
+                int(ingestion_at_window_end.get("received", 0))
+                - int(before_ingestion.get("received", 0))
+            )
+            / elapsed,
+            3,
+        ),
+        "backend_received_messages_delta": received_delta,
+        "backend_accepted_messages_delta": accepted_delta,
+        "backend_rejected_messages_delta": rejected_delta,
+        "sqlite_persisted_run_messages": persisted_run,
+        "sqlite_accepted_run_messages": (
+            int(run_database["accepted"]) if run_database else None
+        ),
+        "sqlite_rejected_run_messages": (
+            int(run_database["rejected"]) if run_database else None
+        ),
+        "loss": {
+            "publisher_to_broker": max(0, queued_for_publish - puback_count),
+            "broker_to_observer": max(0, puback_count - delivered_count),
+            "broker_to_backend": max(0, puback_count - received_delta),
+            "backend_to_sqlite": (
+                max(0, received_delta - persisted_run)
+            ),
+        },
+        "backend_drain_expected_messages": expected_backend_messages,
+        "backend_drain_completed": backend_drain_ok,
+        "backend_acceptance_passed": backend_acceptance,
+        "backend_completion_time_after_window_s": backend_completion_time_s,
+        "persistence_drain_error": drain_error,
+        "backend_queue_depth_after_drain": persistence_after.get("queue_depth"),
+        "backend_peak_queue_depth_lifetime": persistence_after.get("peak_queue_depth"),
+        "backend_max_queue_depth_during_window": max_queue_depth_during_window,
+        "sqlite_write_metrics": persistence_after,
+        "sqlite_write_metrics_before": before_persistence,
+        "command_latency_before": before_command_latency,
+        "command_latency_after": command_latency_after,
+        "command_counts_before": commands_before,
+        "command_counts_after": commands_after,
+        "resource_samples": resource_samples,
+        "resources_after": after_resources,
+        "post_load_recovery": {
+            "messages_sent": len(recovery_payloads),
+            "accepted_persisted": recovery_db.get("accepted", 0) >= 10,
+            "database_counts": recovery_db,
+        },
+        "raw_sample_count": len(raw_samples),
+    }
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.raw_output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    args.raw_output.write_text(
+        "".join(json.dumps(sample, sort_keys=True) + "\n" for sample in raw_samples),
+        encoding="utf-8",
+    )
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    print(f"Summary: {args.output}")
+    print(f"Raw samples: {args.raw_output}")
+    return 0 if backend_acceptance and recovery_db.get("accepted", 0) >= 10 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

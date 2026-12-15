@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Event
@@ -119,6 +120,39 @@ def test_close_drains_queued_writes(tmp_path) -> None:
     with sqlite3.connect(database) as connection:
         count = connection.execute("SELECT COUNT(*) FROM received_messages").fetchone()[0]
     assert count == len(futures)
+
+
+def test_write_queue_applies_backpressure_at_configured_bound(tmp_path, monkeypatch) -> None:
+    logger = SQLiteMessageLogger(tmp_path / "bounded.db", max_pending_writes=1)
+    started = Event()
+    release = Event()
+    initialize = logger.initialize
+
+    def wait_then_initialize():
+        started.set()
+        assert release.wait(timeout=5)
+        initialize()
+
+    monkeypatch.setattr(logger, "initialize", wait_then_initialize)
+    first = logger.log_async("vyro/v1/vehicle/state", b"first")
+    assert started.wait(timeout=5)
+
+    with ThreadPoolExecutor() as executor:
+        second = executor.submit(logger.log_async, "vyro/v1/vehicle/state", b"second")
+        try:
+            time.sleep(0.05)
+            assert not second.done()
+        finally:
+            release.set()
+        second_future = second.result(timeout=5)
+
+    assert first.result(timeout=5) > 0
+    assert second_future.result(timeout=5) > 0
+    metrics = logger.metrics_snapshot()
+    assert metrics["peak_queue_depth"] == 1
+    assert metrics["queue_depth"] == 0
+    assert metrics["persisted_writes"] == 2
+    logger.close()
 
 
 def test_multiple_messages_and_topics_are_separate_records(tmp_path) -> None:
@@ -244,6 +278,29 @@ def test_logger_retains_only_configured_number_of_messages(tmp_path) -> None:
 
     logger.close()
     assert len(rows) == 3
+
+
+def test_retention_cleanup_is_batched_for_large_logs(tmp_path) -> None:
+    database = tmp_path / "large-retention.db"
+    logger = SQLiteMessageLogger(database)
+    logger.retention_limit = 1000
+
+    for index in range(2500):
+        logger.log_async("vyro/v1/vehicle/state", str(index).encode())
+    logger.flush(timeout=10)
+
+    with sqlite3.connect(database) as connection:
+        rows = connection.execute(
+            "SELECT payload FROM received_messages ORDER BY id"
+        ).fetchall()
+
+    metrics = logger.metrics_snapshot()
+    logger.close()
+    assert len(rows) == 1000
+    assert [bytes(row[0]) for row in rows] == [
+        str(index).encode() for index in range(1500, 2500)
+    ]
+    assert metrics["retention_cleanup_count"] == 30
 
 
 def test_message_handler_logs_before_validation_and_preserves_messages(tmp_path) -> None:

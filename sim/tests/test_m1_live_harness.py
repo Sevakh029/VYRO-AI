@@ -1,6 +1,9 @@
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
+
+import pytest
 
 from scripts.run_m1_live import (
     _acknowledged_signals,
@@ -10,10 +13,50 @@ from scripts.run_m1_live import (
     _kill_compose_broker,
     _last_simulation_time,
     _reconcile_commands,
+    _restore_compose_broker,
     _sanitize_text,
     _sqlite_persistence_metrics,
+    _wait_for_bridge_ready,
     _write_broker_config,
 )
+
+
+def test_compose_broker_restoration_waits_for_healthy_services(monkeypatch) -> None:
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(("docker", command, kwargs["timeout"]))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("scripts.run_m1_live.subprocess.run", run)
+    monkeypatch.setattr(
+        "scripts.run_m1_live._wait_for_compose_services",
+        lambda deadline: calls.append(("compose_health", deadline)),
+    )
+    monkeypatch.setattr(
+        "scripts.run_m1_live._wait_for_backend",
+        lambda deadline: calls.append(("backend_health", deadline)),
+    )
+
+    _restore_compose_broker()
+
+    assert calls[0] == ("docker", ["docker", "compose", "up", "-d", "mosquitto"], 30)
+    assert [call[0] for call in calls[1:]] == [
+        "compose_health",
+        "backend_health",
+    ]
+
+
+def test_compose_broker_restoration_surfaces_start_failure(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "scripts.run_m1_live.subprocess.run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(
+            command, 1, "", "docker compose failed"
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="Unable to restore Compose Mosquitto"):
+        _restore_compose_broker()
 
 
 def test_broker_config_diagnostics_capture_file_and_parent_access(
@@ -74,6 +117,42 @@ def test_last_simulation_time_reads_latest_bridge_tick(tmp_path: Path) -> None:
     )
 
     assert _last_simulation_time(bridge_log) == 240.0
+
+
+def test_bridge_readiness_waits_for_connected_simulation_tick(tmp_path: Path) -> None:
+    bridge_log = tmp_path / "bridge.log"
+
+    class Process:
+        checks = 0
+
+        def poll(self) -> int | None:
+            self.checks += 1
+            if self.checks == 2:
+                bridge_log.write_text(
+                    "INFO bridge_tick sim_time=1.000 mqtt_connected=True\n",
+                    encoding="utf-8",
+                )
+            return None
+
+    process = Process()
+    _wait_for_bridge_ready(process, bridge_log, time.monotonic() + 1)
+
+    assert process.checks == 2
+
+
+def test_bridge_readiness_fails_if_process_exits_before_connecting(
+    tmp_path: Path,
+) -> None:
+    class Process:
+        def poll(self) -> int | None:
+            return 1
+
+    with pytest.raises(RuntimeError, match="exited before MQTT readiness"):
+        _wait_for_bridge_ready(
+            Process(),
+            tmp_path / "bridge.log",
+            time.monotonic() + 1,
+        )
 
 
 def test_diagnostics_redact_local_mqtt_credentials() -> None:

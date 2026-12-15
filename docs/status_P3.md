@@ -1,20 +1,36 @@
-# P3 status
+# P3 Status
 
-Audit scope: Week 1 steps 1.01-1.40 plus N30.01, N30.08-N30.10, D01.07-D01.09, D02.07-D02.09.
-The attached plan text was not present as a repository file; no Week 1 step-by-step acceptance criteria beyond the prompt checklist could be verified without guessing.
+**Updated:** 2026-12-15
+**Branch:** `fix/p3-final-mvp-remediation`
+**Audited HEAD:** `f3e89f6b868d5f2fb6849ee077b25ddb8e92b61b` (current worktree is uncommitted)
 
-| Step ID | Status | Evidence (file path + test name) | What is wrong or absent |
-|---|---|---|---|
-| 1.01-1.40 | unverified | `python -m pytest`; no plan/checklist file in the repository | The per-step plan is not available locally, so individual acceptance criteria cannot be checked. |
-| 1.38 | missing | no release/tag command run | Live 1.33 gate is skipped, so v0.0.1 must not be tagged. |
-| P3 hygiene | done | `.gitignore::node_modules/`; `git ls-files node_modules`; `npm ci` | `node_modules/` is ignored and removed from the git index; `npm ci` completed successfully in `dashboard/` (engine warnings only). |
-| N30.01 | done | `docs/contracts.md`; `backend/src/vyro_backend/schemas/intersection_state.py`, `signal_command.py`, `controller_ack.py`; `backend/tests/test_schemas.py::test_intersection_state_accepts_canonical_names_and_serializes_them`; `test_controller_schema_contract.py` | Canonical names and additive legacy aliases are verified; topics/QoS and command/ack fields match the contract. |
-| N30.08 | partial | `backend/src/vyro_backend/schemas/`; `backend/tests/test_schemas.py`, `test_message_handler.py` | Pydantic schemas/tests exist, but legacy/canonical shape compatibility prevents full contract freeze. |
-| N30.09 | partial | `backend/src/vyro_backend/mqtt_subscriber.py`; `backend/tests/test_mqtt_subscriber.py`, `test_publish_path.py` | MQTT publish/subscribe code/tests exist; live broker credentials and broker round trips need runtime verification. |
-| N30.10 | partial | `compose.yaml`; `mosquitto/config/mosquitto.conf`; `backend/tests/test_compose_config.py`, `test_compose_integration.py` | Compose uses `.env` credentials and tests exist, but main CI status was not queried and the live broker stack was not started here. |
-| D01.07 | done | `backend/src/vyro_backend/in_memory_state.py`; `backend/tests/test_in_memory_state.py`, `test_message_handler.py` | - |
-| D01.08 | done | `backend/src/vyro_backend/command_bus.py`; `backend/tests/test_command_bus.py`, `test_bridge_commands.py` | - |
-| D01.09 | done | `backend/src/vyro_backend/app.py`, `mqtt_subscriber.py`, `websocket_manager.py`; `backend/tests/test_websocket_broadcast.py`, `test_mqtt_subscriber.py` | - |
-| D02.07 | done | `backend/src/vyro_backend/orchestrator.py::tick`; `backend/tests/test_orchestrator.py::test_default_controller_runs_real_decide_for_one_configured_signal`, `test_controller_action_is_published_with_its_hold_duration` | One configured signal now uses real `decide()` as the default controller and its decision, pressure, and safety result are logged. |
-| D02.08 | done | `backend/src/vyro_backend/orchestrator.py`, `backend/tests/test_orchestrator.py::test_multiple_signal_actions_are_published`, `test_orchestrator_rejects_action_not_in_trusted_config`, `test_orchestrator_controls_only_configured_signal` | Multi-signal orchestration, stale-state skipping, trusted-config rejection, and one-signal control are tested. |
-| D02.09 | done | `backend/src/vyro_backend/sqlite_logger.py`; `backend/tests/test_sqlite_logger.py`, `test_latency.py` | Command/ack logging and latency histogram code are covered by focused tests. |
+## Overall
+
+**PARTIAL — 36 VERIFIED, 8 PARTIAL, 4 BLOCKED, 0 DEFERRED across 48 explicit P3 task IDs.**
+
+The previous report counted 46 rows and omitted D14.03 and D14.05. Its aggregate was 31 VERIFIED, 10 PARTIAL, 4 BLOCKED, and 1 DEFERRED. The previous report did not preserve reliable per-task initial classifications; see the full [P3 final audit](P3_FINAL_MVP_AUDIT.md) for the corrected 48-task matrix and evidence.
+
+## Acceptance evidence
+
+- Official Docker/MQTT/SUMO M1 run reached 300 simulation seconds. All nine signals produced live commands; fallback was observed for all nine during broker interruption. Healthy-operation timeouts and publish failures were zero.
+- Three consecutive normal-demand, seed-100 demonstrations completed 600 simulation seconds and passed strict 9/9 telemetry, decision, MQTT, and WebSocket applied-ACK coverage. SQLite reconciliation found 9 final-boundary command timeouts in each run; none is counted as applied.
+- Full Python suite: 332 passed, 1 skipped. Backend: 167 passed. The opt-in live MQTT/SUMO test passed separately (1 passed).
+- Ruff, 83% Python coverage, dashboard lint/tests/build, Compose validation, clean image rebuild, and `git diff --check` passed.
+- Measured load achieved 583.35 accepted/backend-ingress msg/s against 1,500 requested; 50,014 publisher submissions were refused. All 39,963 accepted run messages reached SQLite with zero downstream loss. D07.08 remains PARTIAL.
+- Bridge/backend restart and WebSocket reconnect evidence is retained. Advisory validation confirms stale 48-hour messages are accepted; no freshness policy is defined.
+
+## Remaining work and blockers
+
+- **D07.08:** profile and remediate the publisher/backpressure bottleneck without weakening validation or logging; rerun 1,500 msg/s acceptance.
+- **D08.07:** agree on and enforce an advisory freshness policy with the schema owners.
+- **D08.08:** blocked on P2's congestion-alert event/topic contract.
+- **D10.07:** resolve the nine in-flight commands that time out at simulation end.
+- **D10.09:** sanitized archives and SHA-256 checksums exist under `sim/output/p3-round2-backups/` (`vyro-p3-worktree-and-evidence-20261215.zip`, `vyro-docker-images-20261215.tar`, `SHA256SUMS.txt`), but only one physical drive is available; second-drive verification remains open.
+- **D11.05:** no clean-machine install was performed.
+- **D11.06:** cross-team blockers remain after P3-owned remediation.
+- **D14.03:** P4 backup-video readiness is not evidenced.
+- **D09.13, D11.07, D14.05:** require shared acceptance/release approval; no tag or release was published.
+
+## GitHub and release
+
+GitHub Actions run 95 passed against the old branch commit `f3e89f6`; it does not cover the current uncommitted changes. No commit, push, merge, or tag was made. The branch is suitable for local review and a PR after the remaining P3 limitations and cross-team dependencies are accepted; it is **not** release-tag ready.

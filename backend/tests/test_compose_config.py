@@ -11,6 +11,10 @@ def test_compose_starts_authenticated_mosquitto_before_backend() -> None:
 
     assert "mosquitto:" in compose
     assert "backend:" in compose
+    assert (
+        "image: eclipse-mosquitto:2.0.22@sha256:"
+        "81a6193ae693942a3231cd3ac52875b02b7e3a19da671b2fb4b55cc874c5b279"
+    ) in compose
     assert 'MQTT_USERNAME: ${MQTT_USERNAME:?Set MQTT_USERNAME in .env}' in compose
     assert 'MQTT_PASSWORD: ${MQTT_PASSWORD:?Set MQTT_PASSWORD in .env}' in compose
     assert (
@@ -21,6 +25,14 @@ def test_compose_starts_authenticated_mosquitto_before_backend() -> None:
     backend_dockerfile = (PROJECT_ROOT / "backend" / "Dockerfile").read_text(
         encoding="utf-8"
     )
+    assert "python:3.11.9-slim@sha256:" in backend_dockerfile
+    assert "COPY backend/requirements.lock ./backend/requirements.lock" in backend_dockerfile
+    assert "--requirement backend/requirements.lock" in backend_dockerfile
+    dashboard_dockerfile = (PROJECT_ROOT / "dashboard" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    assert "node:22-alpine@sha256:" in dashboard_dockerfile
+    assert "nginx:1.27-alpine@sha256:" in dashboard_dockerfile
     assert "COPY sim/signals.json ./sim/signals.json" in backend_dockerfile
     assert "COPY backend/logging.json ./logging.json" in backend_dockerfile
     assert '"--log-config", "/app/logging.json"' in backend_dockerfile

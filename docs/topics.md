@@ -21,6 +21,27 @@ Schemas use `schema_version`. v0.1 is the starting set and v0.2 changes are
 additive, requiring Pydantic models, examples, controller adapters, dashboard
 types, and tests to stay synchronized. Freeze to v1.0 only after v0.2 validation.
 
+## Backend HTTP and WebSocket API
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/health` | GET | Backend and MQTT subscriber readiness. |
+| `/state` | GET | Latest in-memory vehicle, intersection, command, and scenario state. |
+| `/scenario` | POST | Start, stop, or reset the `fixed` or `vyro` policy. |
+| `/metrics/command-latency` | GET | Command-to-acknowledgement latency histogram. |
+| `/metrics/ingestion` | GET | Per-topic received, accepted, and rejected message counters. |
+| `/metrics/persistence` | GET | SQLite queue and write-latency metrics. |
+| `/ws` | WebSocket | Validated MQTT messages and backend status/decision events. |
+
+Valid `vyro/v1/vehicle/advisory` messages are schema-validated, persisted,
+and broadcast over `/ws` with the MQTT topic attached. The dashboard recognizes
+the same topic and stores advisories by vehicle ID. Invalid advisory payloads
+are rejected by backend validation and do not become WebSocket events.
+
+The congestion detector currently has no backend/MQTT event contract or
+WebSocket alert event. Do not infer a topic or payload until P2 supplies the
+integration contract; the D08.08 handoff remains an explicit dependency.
+
 ## Backend command and acknowledgement flow
 
 The backend validates `SignalCommand` payloads and publishes them with QoS 1 on

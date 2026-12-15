@@ -159,3 +159,55 @@ def test_schema_registry_uses_existing_schema_types() -> None:
     assert MESSAGE_SCHEMAS["vyro/v1/vehicle/advisory"] is VehicleAdvisory
     assert MESSAGE_SCHEMAS["vyro/v1/metrics/snapshot"] is MetricsSnapshot
     assert MESSAGE_SCHEMAS["vyro/v1/preemption/request"] is PreemptionRequest
+
+
+def test_ingestion_metrics_distinguish_accepted_and_rejected_messages() -> None:
+    handler = MQTTMessageHandler(WebSocketManager())
+    valid_metrics = json.dumps({
+        "vehicle_count": 1,
+        "mean_speed_mps": 2.0,
+        "stopped_vehicle_count": 0,
+        "mean_waiting_time_s": 1.0,
+        "timestamp": UTC_TIMESTAMP,
+    }).encode()
+
+    assert handler("vyro/v1/metrics/snapshot", valid_metrics) is True
+    assert handler("vyro/v1/metrics/snapshot", b"{malformed") is False
+
+    assert handler.ingestion_snapshot()["vyro/v1/metrics/snapshot"] == {
+        "received": 2,
+        "accepted": 1,
+        "rejected": 1,
+    }
+
+
+def test_vehicle_broadcast_is_scheduled_only_when_websocket_clients_are_connected() -> None:
+    class RunningLoop:
+        scheduled: list[tuple[object, tuple[object, ...]]]
+
+        def __init__(self) -> None:
+            self.scheduled = []
+
+        def is_running(self) -> bool:
+            return True
+
+        def call_soon_threadsafe(self, callback: object, *args: object) -> None:
+            self.scheduled.append((callback, args))
+
+    manager = WebSocketManager()
+    handler = MQTTMessageHandler(manager)
+    loop = RunningLoop()
+    handler.activate(loop)  # type: ignore[arg-type]
+    payload = json.dumps(VALID_MESSAGES[0][1]).encode()
+    topic = "vyro/v1/vehicle/state"
+
+    assert handler(topic, payload) == "vehicle-1"
+    assert loop.scheduled == []
+
+    manager._connections.add(AsyncMock())
+    assert handler(topic, payload) == "vehicle-1"
+    assert len(loop.scheduled) == 1
+    callback, args = loop.scheduled[0]
+    assert callback == handler._schedule_broadcast
+    assert args[0] == topic
+    assert args[1]["vehicle_id"] == "vehicle-1"

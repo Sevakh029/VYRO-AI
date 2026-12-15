@@ -114,11 +114,11 @@ class MQTTSubscriber:
         entity_id = None
         if self._on_message is not None:
             handler_started = monotonic()
-            logger.info("mqtt_subscriber handler_started topic=%s", topic)
+            logger.debug("mqtt_subscriber handler_started topic=%s", topic)
             try:
                 disposition = self._on_message(topic, payload)
             finally:
-                logger.info(
+                logger.debug(
                     "mqtt_subscriber handler_finished topic=%s elapsed_ms=%.3f",
                     topic,
                     (monotonic() - handler_started) * 1000,
@@ -128,7 +128,7 @@ class MQTTSubscriber:
                 entity_id = disposition
         if accepted:
             self.store.put(topic, payload, entity_id)
-        logger.info(
+        logger.debug(
             "mqtt_subscriber message_finished topic=%s accepted=%s elapsed_ms=%.3f",
             topic,
             accepted,

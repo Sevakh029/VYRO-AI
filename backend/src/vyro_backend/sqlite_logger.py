@@ -1,19 +1,22 @@
 import json
 import logging
 import sqlite3
+import statistics
+from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import Lock
+from threading import Condition, Lock
 from time import monotonic, sleep
 
 from .schemas import ControllerAck, SignalCommand
 from .timestamps import utc_now
 
 logger = logging.getLogger(__name__)
+WRITE_BATCH_SIZE = 256
 
 
 @dataclass
@@ -30,6 +33,7 @@ class SQLiteMessageLogger:
         self,
         database_path: str | Path,
         received_at: Callable[[], datetime] | None = None,
+        max_pending_writes: int | None = None,
     ) -> None:
         self.database_path = Path(database_path)
         self._received_at = received_at or utc_now
@@ -42,12 +46,27 @@ class SQLiteMessageLogger:
         self._initialized = False
         self._initialization_lock = Lock()
         self._queue_lock = Lock()
+        self._queue_condition = Condition(self._queue_lock)
         self._pending_write_count = 0
+        self.max_pending_writes = (
+            max_pending_writes
+            if max_pending_writes is not None
+            else int(__import__("os").getenv("VYRO_SQLITE_MAX_PENDING_WRITES", "20000"))
+        )
+        if self.max_pending_writes <= 0:
+            raise ValueError("max_pending_writes must be positive")
+        self._peak_pending_write_count = 0
+        self._writes_completed = 0
+        self._write_failures = 0
+        self._write_latency_ms: deque[float] = deque(maxlen=10_000)
+        self._write_queue_wait_ms: deque[float] = deque(maxlen=10_000)
+        self._batch_write_latency_ms: deque[float] = deque(maxlen=10_000)
         self._write_batch: list[_PendingWrite] = []
         self._write_batch_scheduled = False
         self.retention_limit = int(
             __import__("os").getenv("VYRO_LOG_RETENTION_LIMIT", "100000")
         )
+        self._retention_cleanup_count = 0
 
     @contextmanager
     def _write_connection(
@@ -72,8 +91,16 @@ class SQLiteMessageLogger:
         future.add_done_callback(
             lambda completed: self._report_async_failure(topic, completed)
         )
-        with self._queue_lock:
+        with self._queue_condition:
+            while self._pending_write_count >= self.max_pending_writes:
+                if self._closed:
+                    raise RuntimeError("SQLite logger is closed while waiting for queue capacity")
+                self._queue_condition.wait()
             self._pending_write_count += 1
+            self._peak_pending_write_count = max(
+                self._peak_pending_write_count,
+                self._pending_write_count,
+            )
             queued = self._pending_write_count
             self._write_batch.append(
                 _PendingWrite(
@@ -92,6 +119,7 @@ class SQLiteMessageLogger:
                     self._write_batch.pop()
                     self._write_batch_scheduled = False
                     self._pending_write_count -= 1
+                    self._queue_condition.notify_all()
                     future.set_exception(exc)
         return future
 
@@ -99,7 +127,7 @@ class SQLiteMessageLogger:
         sleep(0.01)
         while True:
             with self._queue_lock:
-                batch = self._write_batch[:64]
+                batch = self._write_batch[:WRITE_BATCH_SIZE]
                 del self._write_batch[: len(batch)]
                 if not batch:
                     self._write_batch_scheduled = False
@@ -128,9 +156,12 @@ class SQLiteMessageLogger:
                         failures[index] = exc
 
             finished_at = monotonic()
-            with self._queue_lock:
+            batch_write_ms = (finished_at - started_at) * 1000
+            with self._queue_condition:
+                self._batch_write_latency_ms.append(batch_write_ms)
                 self._pending_write_count -= len(batch)
                 remaining = self._pending_write_count
+                self._queue_condition.notify_all()
 
             for index, item in enumerate(batch):
                 failure = failures[index]
@@ -142,6 +173,18 @@ class SQLiteMessageLogger:
                     item.future.set_exception(
                         RuntimeError("SQLite batch completed without a write result")
                     )
+                    failure = RuntimeError("SQLite batch completed without a write result")
+                with self._queue_condition:
+                    self._write_latency_ms.append(
+                        (finished_at - item.submitted_at) * 1000
+                    )
+                    self._write_queue_wait_ms.append(
+                        (started_at - item.submitted_at) * 1000
+                    )
+                    if failure is None:
+                        self._writes_completed += 1
+                    else:
+                        self._write_failures += 1
                 if item.topic.startswith("vyro/v1/controller/"):
                     logger.info(
                         "sqlite_persistence topic=%s queue_depth=%d "
@@ -153,20 +196,11 @@ class SQLiteMessageLogger:
                         (finished_at - started_at) * 1000,
                     )
 
-            with self._queue_lock:
+            with self._queue_condition:
                 if self._closed:
                     continue
                 if self._write_batch:
-                    try:
-                        self._executor.submit(self._flush_write_batch)
-                    except Exception as exc:
-                        failed_batch = self._write_batch
-                        self._write_batch = []
-                        self._write_batch_scheduled = False
-                        self._pending_write_count -= len(failed_batch)
-                        for item in failed_batch:
-                            item.future.set_exception(exc)
-                    return
+                    continue
                 self._write_batch_scheduled = False
                 return
 
@@ -325,18 +359,20 @@ class SQLiteMessageLogger:
                 )
                 if cursor.lastrowid is None:
                     raise RuntimeError("SQLite did not return an ID for the inserted message")
-                if cursor.lastrowid > max(1, self.retention_limit):
+                retention_limit = max(1, self.retention_limit)
+                cleanup_interval = max(1, min(1000, retention_limit // 20))
+                if (
+                    cursor.lastrowid > retention_limit
+                    and (cursor.lastrowid - retention_limit) % cleanup_interval == 0
+                ):
                     connection.execute(
                         """
                         DELETE FROM received_messages
-                        WHERE id NOT IN (
-                            SELECT id FROM received_messages
-                            ORDER BY id DESC
-                            LIMIT ?
-                        )
+                        WHERE id <= ?
                         """,
-                        (max(1, self.retention_limit),),
+                        (cursor.lastrowid - retention_limit,),
                     )
+                    self._retention_cleanup_count += 1
                 return cursor.lastrowid
         except sqlite3.Error as exc:
             self.last_error = str(exc)
@@ -639,11 +675,53 @@ class SQLiteMessageLogger:
             else:
                 sleep(0.01)
 
+    def metrics_snapshot(self) -> dict[str, object]:
+        with self._queue_lock:
+            pending = self._pending_write_count
+            peak_pending = self._peak_pending_write_count
+            completed = self._writes_completed
+            failures = self._write_failures
+            retention_cleanups = self._retention_cleanup_count
+            latencies = sorted(self._write_latency_ms)
+            queue_waits = sorted(self._write_queue_wait_ms)
+            batch_write_latencies = sorted(self._batch_write_latency_ms)
+
+        def percentile(values: list[float], fraction: float) -> float:
+            if not values:
+                return 0.0
+            index = min(len(values) - 1, int((len(values) - 1) * fraction))
+            return values[index]
+
+        return {
+            "queue_depth": pending,
+            "peak_queue_depth": peak_pending,
+            "persisted_writes": completed,
+            "write_failures": failures,
+            "retention_cleanup_count": retention_cleanups,
+            "latency_sample_count": len(latencies),
+            "latency_mean_ms": statistics.fmean(latencies) if latencies else 0.0,
+            "latency_p50_ms": percentile(latencies, 0.50),
+            "latency_p95_ms": percentile(latencies, 0.95),
+            "latency_max_ms": max(latencies, default=0.0),
+            "queue_wait_mean_ms": statistics.fmean(queue_waits) if queue_waits else 0.0,
+            "queue_wait_p50_ms": percentile(queue_waits, 0.50),
+            "queue_wait_p95_ms": percentile(queue_waits, 0.95),
+            "queue_wait_max_ms": max(queue_waits, default=0.0),
+            "batch_write_sample_count": len(batch_write_latencies),
+            "batch_write_mean_ms": (
+                statistics.fmean(batch_write_latencies) if batch_write_latencies else 0.0
+            ),
+            "batch_write_p50_ms": percentile(batch_write_latencies, 0.50),
+            "batch_write_p95_ms": percentile(batch_write_latencies, 0.95),
+            "batch_write_max_ms": max(batch_write_latencies, default=0.0),
+        }
+
     def close(self) -> None:
         if self._closed:
             return
-        with self._queue_lock:
+        with self._queue_condition:
             self._closed = True
+            self._queue_condition.notify_all()
         self._executor.shutdown(wait=True, cancel_futures=False)
 
     @staticmethod
