@@ -7,6 +7,7 @@ from scripts.load_test_mqtt import (
     command_latency_delta,
     container_restarts_unchanged,
     load_mqtt_credentials,
+    paced_batches,
 )
 
 
@@ -182,3 +183,65 @@ def test_load_mqtt_credentials_fails_when_not_configured(
 
     with pytest.raises(RuntimeError, match="MQTT_USERNAME and MQTT_PASSWORD"):
         load_mqtt_credentials()
+
+
+def test_paced_batches_preserve_target_message_count() -> None:
+    now = 0.0
+
+    def clock():
+        return now
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    batches = list(
+        paced_batches(1550, 60, 0, clock=clock, sleep=sleep)
+    )
+
+    assert len(batches) == 3000
+    assert sum(count for count, _ in batches) == 93000
+    assert all(count == 31 and available for count, available in batches)
+
+
+def test_paced_batches_skip_missed_slots_without_catching_up() -> None:
+    now = 0.0
+    first = True
+
+    def clock():
+        return now
+
+    def sleep(seconds):
+        nonlocal now, first
+        now += seconds
+        if first:
+            now += 0.045
+            first = False
+
+    batches = list(
+        paced_batches(1550, 0.08, 0, clock=clock, sleep=sleep)
+    )
+
+    assert batches == [
+        (31, False),
+        (31, False),
+        (31, True),
+        (31, True),
+    ]
+
+
+def test_paced_batches_support_fractional_batch_sizes() -> None:
+    now = 0.0
+
+    def clock():
+        return now
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    batches = list(
+        paced_batches(1525, 0.04, 0, clock=clock, sleep=sleep)
+    )
+
+    assert batches == [(30, True), (31, True)]

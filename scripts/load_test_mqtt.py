@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import subprocess
 import threading
 import time
 import urllib.request
 import uuid
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,34 @@ PUBLISHER_MAX_INFLIGHT_MESSAGES = 1024
 MIN_BACKEND_INGRESS_RATE_MSG_S = 1500.0
 BROKER_DROP_METRIC = "$SYS/broker/publish/messages/dropped"
 BROKER_STORED_METRIC = "$SYS/broker/messages/stored"
+
+
+
+def paced_batches(
+    rate: float,
+    duration_s: float,
+    start: float,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[tuple[int, bool]]:
+    """Schedule bounded 20 ms batches without catching up missed slots."""
+    period = 0.02
+    scheduled = 0
+    target = math.floor(rate * duration_s + 1e-9)
+
+    for slot in range(math.ceil(duration_s / period)):
+        due = start + slot * period
+        offset = min(duration_s, (slot + 1) * period)
+        cumulative = min(target, math.floor(rate * offset + 1e-9))
+        budget = cumulative - scheduled
+        scheduled = cumulative
+
+        if budget <= 0:
+            continue
+
+        sleep(max(0.0, due - clock()))
+        yield budget, clock() < start + offset
 
 
 def utc_now() -> str:
@@ -343,6 +373,10 @@ def main() -> int:
     counts_lock = threading.Lock()
     pubacks = 0
     broker_delivered = 0
+    window_pubacks = 0
+    window_delivered = 0
+    window_start = float("inf")
+    window_deadline = float("inf")
     broker_system_metrics: dict[str, int | str] = {}
     broker_metrics_ready = threading.Event()
 
@@ -418,7 +452,7 @@ def main() -> int:
         publisher_connected.set()
 
     def on_sub_message(client: object, userdata: object, message: object) -> None:
-        nonlocal broker_delivered
+        nonlocal broker_delivered, window_delivered
         del client, userdata
         topic = str(getattr(message, "topic", ""))
         raw_payload = bytes(message.payload)
@@ -434,8 +468,11 @@ def main() -> int:
                     broker_metrics_ready.set()
             return
         if run_id.encode("ascii") + b"-" in raw_payload:
+            received_at = time.monotonic()
             with counts_lock:
                 broker_delivered += 1
+                if window_start <= received_at < window_deadline:
+                    window_delivered += 1
 
     def on_publish(
         client: object,
@@ -444,11 +481,14 @@ def main() -> int:
         reason_code: object,
         properties: object,
     ) -> None:
-        nonlocal pubacks
+        nonlocal pubacks, window_pubacks
         del client, userdata, mid, properties
         if not getattr(reason_code, "is_failure", False):
+            acknowledged_at = time.monotonic()
             with counts_lock:
                 pubacks += 1
+                if window_start <= acknowledged_at < window_deadline:
+                    window_pubacks += 1
 
     subscriber.on_connect = on_connect
     subscriber.on_subscribe = on_subscribe
@@ -478,67 +518,124 @@ def main() -> int:
     commands_before = sqlite_command_counts(started_at)
     resource_samples: list[dict[str, Any]] = []
     raw_samples: list[dict[str, Any]] = []
-    start = time.monotonic()
-    deadline = start + args.duration_s
-    interval = 1.0 / args.rate
-    next_send = start
+    monitor_errors: list[str] = []
+    monitoring_stop = threading.Event()
+    max_queue_depth_during_window = 0
+    max_inflight_during_window = 0
     requested = 0
     queued_for_publish = 0
     publish_failures = 0
-    max_queue_depth_during_window = 0
-    next_sample = start
+    scheduled_messages = 0
 
-    while time.monotonic() < deadline:
-        now = time.monotonic()
-        if now >= next_sample:
-            sample = {
-                "elapsed_s": round(now - start, 3),
-                "ingestion": get_json("http://127.0.0.1:8000/metrics/ingestion").get(TOPIC, {}),
-                "persistence": get_json("http://127.0.0.1:8000/metrics/persistence"),
-                "resources": docker_resources(),
-                "broker_system": broker_system_snapshot(),
-            }
-            raw_samples.append(sample)
-            resource_samples.append(sample["resources"])
-            max_queue_depth_during_window = max(
-                max_queue_depth_during_window,
-                int(sample["persistence"].get("queue_depth", 0)),
-            )
-            next_sample = now + 5.0
-        if now < next_send:
-            time.sleep(min(next_send - now, 0.002))
+    def resource_monitor() -> None:
+        nonlocal max_queue_depth_during_window
+        while not monitoring_stop.wait(5.0):
+            try:
+                sample = {
+                    "elapsed_s": round(time.monotonic() - start, 3),
+                    "ingestion": get_json(
+                        "http://127.0.0.1:8000/metrics/ingestion"
+                    ).get(TOPIC, {}),
+                    "persistence": get_json(
+                        "http://127.0.0.1:8000/metrics/persistence"
+                    ),
+                    "resources": docker_resources(),
+                    "broker_system": broker_system_snapshot(),
+                }
+                if monitoring_stop.is_set():
+                    return
+                raw_samples.append(sample)
+                resource_samples.append(sample["resources"])
+                max_queue_depth_during_window = max(
+                    max_queue_depth_during_window,
+                    int(sample["persistence"].get("queue_depth", 0)),
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                monitor_errors.append(str(exc))
+
+    monitor = threading.Thread(
+        target=resource_monitor,
+        name="vyro-load-resource-monitor",
+        daemon=True,
+    )
+
+    started_at = utc_now()
+    start = time.monotonic()
+    deadline = start + args.duration_s
+
+    with counts_lock:
+        window_start = start
+        window_deadline = deadline
+
+    monitor.start()
+
+    for budget, available in paced_batches(args.rate, args.duration_s, start):
+        scheduled_messages += budget
+
+        if not available:
             continue
-        payload = {
-            "vehicle_id": f"{run_id}-{requested % VEHICLES_PER_LOAD_RUN:03d}",
-            "latitude": 40.205,
-            "longitude": 44.492,
-            "speed_mps": 5.0,
-            "heading_deg": 0.0,
-            "timestamp": utc_now(),
-            "schema_version": "0.2",
-        }
-        result = publisher.publish(TOPIC, json.dumps(payload), qos=1)
-        requested += 1
-        if result.rc == mqtt.MQTT_ERR_SUCCESS:
-            queued_for_publish += 1
-        else:
-            publish_failures += 1
-        next_send += interval
 
-    elapsed = time.monotonic() - start
-    window_ended = time.monotonic()
+        for _ in range(budget):
+            if time.monotonic() >= deadline:
+                break
+
+            with counts_lock:
+                inflight = queued_for_publish - pubacks
+
+            max_inflight_during_window = max(
+                max_inflight_during_window, inflight
+            )
+
+            if inflight >= PUBLISHER_MAX_INFLIGHT_MESSAGES:
+                continue
+
+            payload = {
+                "vehicle_id": f"{run_id}-{requested % VEHICLES_PER_LOAD_RUN:03d}",
+                "latitude": 40.205,
+                "longitude": 44.492,
+                "speed_mps": 5.0,
+                "heading_deg": 0.0,
+                "timestamp": utc_now(),
+                "schema_version": "0.2",
+            }
+            result = publisher.publish(TOPIC, json.dumps(payload), qos=1)
+            requested += 1
+
+            if result.rc == mqtt.MQTT_ERR_SUCCESS:
+                queued_for_publish += 1
+            else:
+                publish_failures += 1
+
+    time.sleep(max(0.0, deadline - time.monotonic()))
+    monitoring_stop.set()
+
+    window_ended = deadline
     window_ended_at = utc_now()
+
+    # Sample ingestion immediately, before joining the monitor.
     ingestion_at_window_end = get_json(
         "http://127.0.0.1:8000/metrics/ingestion"
     ).get(TOPIC, {})
+
+    # Include HTTP sampling time in the denominator.
+    elapsed = time.monotonic() - start
+
+    with counts_lock:
+        broker_delivered_at_window_end = window_delivered
+        puback_count_at_window_end = window_pubacks
+        broker_system_at_window_end = dict(broker_system_metrics)
+
     command_latency_at_window_end = get_json(
         "http://127.0.0.1:8000/metrics/command-latency"
     )
-    commands_at_window_end = sqlite_command_counts(started_at, window_ended_at)
-    with counts_lock:
-        broker_delivered_at_window_end = broker_delivered
-        puback_count_at_window_end = pubacks
-        broker_system_at_window_end = dict(broker_system_metrics)
+    commands_at_window_end = sqlite_command_counts(
+        started_at, window_ended_at
+    )
+
+    monitor.join(timeout=20)
+    if monitor.is_alive():
+        monitor_errors.append("Resource monitor shutdown timeout")
+
     publish_deadline = time.monotonic() + 30
     while time.monotonic() < publish_deadline:
         with counts_lock:
@@ -683,6 +780,11 @@ def main() -> int:
         backend_acceptance
         and no_unexpected_restarts
         and broker_drop_delta == 0
+        and not monitor_errors
+        and persistence_after["write_failures"]
+        == before_persistence["write_failures"]
+        and recovery_db.get("accepted", 0) == 10
+        and recovery_db.get("persisted", 0) == 10
     )
     publisher.disconnect()
     publisher.loop_stop()
@@ -705,6 +807,14 @@ def main() -> int:
         "requested_rate_msg_s": args.rate,
         "publisher_requested_messages": requested,
         "publisher_queued_messages": queued_for_publish,
+        "publisher_max_inflight_during_window": max_inflight_during_window,
+        "publisher_max_inflight_limit": PUBLISHER_MAX_INFLIGHT_MESSAGES,
+        "publisher_submit_attempts": requested,
+        "publisher_scheduled_messages": scheduled_messages,
+        "publisher_skipped_messages": scheduled_messages - requested,
+        "publisher_window_duration_s": args.duration_s,
+        "backend_sample_delay_s": round(elapsed - args.duration_s, 3),
+        "monitoring_errors": monitor_errors,
         "publisher_submission_failure_count": max(
             0,
             requested - queued_for_publish,
@@ -712,7 +822,7 @@ def main() -> int:
         "publisher_call_rate_msg_s": round(requested / elapsed, 3),
         "vehicle_identity_count": min(VEHICLES_PER_LOAD_RUN, requested),
         "publisher_actual_rate_msg_s": round(
-            puback_count_at_window_end / elapsed,
+            puback_count_at_window_end / args.duration_s,
             3,
         ),
         "publisher_puback_messages": puback_count,
@@ -723,11 +833,11 @@ def main() -> int:
             queued_for_publish - puback_count,
         ),
         "publisher_acknowledged_rate_during_window_msg_s": round(
-            puback_count_at_window_end / elapsed,
+            puback_count_at_window_end / args.duration_s,
             3,
         ),
         "broker_observer_rate_during_window_msg_s": round(
-            broker_delivered_at_window_end / elapsed,
+            broker_delivered_at_window_end / args.duration_s,
             3,
         ),
         "broker_observer_delivered_at_window_end": broker_delivered_at_window_end,
