@@ -73,7 +73,7 @@ class MQTTMessageHandler:
         if len(payload) > MAX_PAYLOAD_BYTES:
             logger.warning("Rejected oversized MQTT message for topic %s", topic)
             if self.sqlite_logger is not None:
-                self.sqlite_logger.log_async(
+                self.sqlite_logger.enqueue_message(
                     topic, payload, valid=False, error="oversized payload"
                 )
             self._record_ingestion(topic, "rejected")
@@ -81,7 +81,7 @@ class MQTTMessageHandler:
         if not self.rate_limiter.allow():
             logger.warning("Rejected MQTT message for topic %s due to rate limit", topic)
             if self.sqlite_logger is not None:
-                self.sqlite_logger.log_async(
+                self.sqlite_logger.enqueue_message(
                     topic, payload, valid=False, error="rate limit exceeded"
                 )
             self._record_ingestion(topic, "rejected")
@@ -89,7 +89,7 @@ class MQTTMessageHandler:
         schema = MESSAGE_SCHEMAS.get(topic)
         if schema is None:
             if self.sqlite_logger is not None:
-                self.sqlite_logger.log_async(
+                self.sqlite_logger.enqueue_message(
                     topic, payload, valid=False, error="unsupported topic"
                 )
             self._record_ingestion(topic, "rejected")
@@ -100,7 +100,7 @@ class MQTTMessageHandler:
             message = schema.model_validate_json(payload)
         except ValidationError as exc:
             if self.sqlite_logger is not None:
-                self.sqlite_logger.log_async(
+                self.sqlite_logger.enqueue_message(
                     topic, payload, valid=False, error="schema validation failed"
                 )
             self._record_ingestion(topic, "rejected")
@@ -112,7 +112,7 @@ class MQTTMessageHandler:
             return False
         if isinstance(message, VehicleState) and not validate_vehicle_state(message):
             if self.sqlite_logger is not None:
-                self.sqlite_logger.log_async(
+                self.sqlite_logger.enqueue_message(
                     topic,
                     payload,
                     valid=False,
@@ -123,7 +123,7 @@ class MQTTMessageHandler:
             logger.warning("Rejected off-network or impossible vehicle state")
             return False
         if self.sqlite_logger is not None:
-            self.sqlite_logger.log_async(
+            self.sqlite_logger.enqueue_message(
                 topic,
                 payload,
                 valid=True,

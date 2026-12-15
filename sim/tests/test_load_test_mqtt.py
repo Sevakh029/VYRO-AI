@@ -5,6 +5,7 @@ from scripts.load_test_mqtt import (
     backend_drain_completed,
     command_completion_summary,
     command_latency_delta,
+    container_restarts_unchanged,
     load_mqtt_credentials,
 )
 
@@ -28,7 +29,7 @@ def test_backend_drain_uses_actual_broker_delivery_count() -> None:
     )
 
 
-def test_load_acceptance_rejects_submission_failures_and_validation_drops() -> None:
+def test_load_acceptance_rejects_submission_failures_and_unaccounted_messages() -> None:
     complete = {
         "drain_completed": True,
         "backend_accepted_rate_msg_s": 1500,
@@ -50,6 +51,61 @@ def test_load_acceptance_rejects_submission_failures_and_validation_drops() -> N
     assert not backend_acceptance_passed(**{**complete, "backend_rejected": 1})
     assert not backend_acceptance_passed(
         **{**complete, "backend_accepted_rate_msg_s": 1499.99}
+    )
+
+
+def test_load_acceptance_allows_only_persisted_rate_limited_rejections() -> None:
+    accounted_rejections = {
+        "drain_completed": True,
+        "backend_accepted_rate_msg_s": 1500,
+        "requested": 5,
+        "queued": 5,
+        "pubacks": 5,
+        "broker_delivered": 5,
+        "backend_received": 5,
+        "backend_accepted": 4,
+        "backend_rejected": 1,
+        "sqlite_persisted": 5,
+        "sqlite_accepted": 4,
+        "sqlite_rejected": 1,
+        "publish_failures": 0,
+        "all_rejections_rate_limited": True,
+    }
+
+    assert backend_acceptance_passed(**accounted_rejections)
+    assert not backend_acceptance_passed(
+        **{**accounted_rejections, "all_rejections_rate_limited": False}
+    )
+
+
+def test_container_restart_check_requires_running_healthy_stable_services() -> None:
+    before = {
+        "vyro-backend": {
+            "status": "running",
+            "restart_count": 0,
+            "health": "healthy",
+        },
+        "vyro-mosquitto": {
+            "status": "running",
+            "restart_count": 0,
+            "health": "healthy",
+        },
+    }
+
+    assert container_restarts_unchanged(before, before)
+    assert not container_restarts_unchanged(
+        before,
+        {
+            **before,
+            "vyro-backend": {**before["vyro-backend"], "restart_count": 1},
+        },
+    )
+    assert not container_restarts_unchanged(
+        before,
+        {
+            **before,
+            "vyro-mosquitto": {**before["vyro-mosquitto"], "health": "unhealthy"},
+        },
     )
 
 

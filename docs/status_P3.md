@@ -1,80 +1,114 @@
 # P3 Status
 
-**Updated:** 2026-12-15
+**Updated:** 2026-12-15 (Round 4)
 **Branch:** `fix/p3-final-mvp-remediation`
-**Audited HEAD:** `009019b26f5724c6bb04a8fbd96d7d55831e4982`
-**Working tree:** P3 source, tests, and documentation remain uncommitted.
+**Baseline HEAD:** `5cc44b007cb7478d273fd239a880df286619e131`
+**Working tree:** Round 4 changes are uncommitted; no commit, push, or tag was made.
 
 ## Overall
 
-**PARTIAL — 37 VERIFIED, 7 PARTIAL, 4 BLOCKED, 0 DEFERRED across 48 explicit P3 task IDs.**
+**PARTIAL — 38 VERIFIED, 6 PARTIAL, 4 BLOCKED, 0 DEFERRED across 48 explicit P3 tasks.**
 
 Normal traffic remains the mandatory MVP scenario. High/heavy traffic is deferred by
 [`MVP_SCOPE_DECISION.md`](MVP_SCOPE_DECISION.md) and is not an MVP blocker.
 
-## Verified live acceptance
+## Round 4 verified evidence
 
-- **M1:** Official 300-second Docker/MQTT/SUMO run completed. Nine signals were
-  covered; 2,385 healthy commands were acknowledged (2,367 applied, 18 rejected
-  by configured phase validation), with zero healthy-interval timeouts or publish
-  failures. Broker interruption produced fallback for all nine signals. Nine
-  timeouts and 36 publish failures were during the intentional outage.
-- **Three consecutive canonical demos:** `scripts/start_mvp.ps1 -WaitForCompletion`
-  completed normal/VYRO, seed 102, 600-second simulations three times. All three
-  passed strict all-signal MQTT and WebSocket smoke, reached simulation second 600,
-  drained pending commands to zero, and had no end-boundary timeouts or added
-  fallback activity. Across the demos, 17,811 commands reconciled to matching
-  command/signal/phase ACKs: 17,611 applied, 200 safety-rejected, zero unmatched,
-  zero timeouts. Per-signal results are in
-  `sim/output/p3-round3-canonical-demos/command-ack-final.json`.
-- **Tests and checks:** Python 351 passed, 1 opt-in live test skipped by default;
-  backend 178 passed. The opt-in SUMO/MQTT case was also run separately and passed.
-  Ruff, PowerShell syntax, Docker Compose validation, dashboard lint/build, and all
-  81 dashboard tests passed.
-- **Recovery:** Broker fallback/restoration, bridge restart, backend restart,
-  WebSocket reconnect, and post-load recovery evidence is retained under
-  `sim/output/p3-round2-recovery/`, `sim/output/p3-round3-m1-live-20261215/`, and
-  the canonical demo directories.
+- **D07.08 throughput:** Three independent 60-second MQTT runs offered 1,550 msg/s
+  and reached 1,528.450, 1,528.683, and 1,532.600 backend-accepted msg/s. All
+  publisher PUBACKs were broker-delivered and persisted; Mosquitto drop-counter
+  deltas and SQLite write failures were zero. Bounded writer queues drained in
+  4.078–4.172 seconds, containers did not restart, and all 10/10 post-load
+  recovery canaries persisted.
+- **Official M1:** The Round 4 run reached 300 simulation seconds in 333.078
+  wall-clock seconds. During healthy operation all 2,331 commands were
+  acknowledged (2,304 applied, 27 safety-rejected), with zero timeouts or publish
+  failures. The intentional broker outage at second 240 triggered fallback for
+  all nine signals; its nine timeouts and 36 publish failures are outage events,
+  not healthy-operation or simulator-end failures. Shutdown had zero in-flight
+  commands; broker restoration and backend health succeeded.
+- **Canonical normal demo:** Run `20261215-124600` completed a full 600-second
+  normal/VYRO/seed-102 simulation. Strict smoke observed all nine signals and
+  the same applied command/ACK IDs on MQTT and WebSocket. The orchestrator
+  stopped at second 590, drained pending commands to zero, reached second 600,
+  recorded no new timeout, and had no increase in fallback count. Per-signal
+  SQLite reconciliation found 5,787/5,787 matching ACKs: 5,726 applied, 61
+  correctly rejected by phase validation, zero field mismatches, and zero
+  pending commands.
+- **Combined control/transport measurements:** The canonical demo sampled
+  40,826 valid accepted MQTT events over 670.371 seconds (61.001/s), 5,726
+  applied-command latency samples (596.654 ms mean), 69,828 persisted writes,
+  max sampled SQLite queue depth 33, zero write failures, backend CPU max
+  34.71%, and memory max 111.2 MiB. Separately, M1 covered the controller and
+  fallback path under broker interruption.
+- **Route evidence:** Normal seed 102 requested and generated 300 valid routes.
+  SUMO reported 69 warnings in each of three overlapping categories (unreachable
+  mandatory edge, no connection between edges, no valid route). These aggregate
+  counters do not reveal unique trip IDs; the final validated route file has 300
+  entries and no invalid routes. The latest 600-second demo completed 256 trips,
+  with 44 vehicles active at the end. P1 must assess whether rejected candidate
+  routes affect network representativeness.
+- **Regression fixes:** Delayed ACKs with mismatched signal/phase/hold fields are
+  not accepted as applied. Smoke acceptance intersects matching command IDs and
+  ACK identities across MQTT and WebSocket. Telemetry SQLite enqueue avoids an
+  unnecessary per-message completion future without removing bounded backpressure
+  or persistence. SUMO intermediate trip output is now route-adjacent instead of
+  modifying a repository-root file.
 
-## Remaining gaps
+## Verification
 
-- **D07.08:** The 512-in-flight baseline achieved 856.8 backend accepted msg/s.
-  A 1,024-in-flight test accepted and persisted all 89,978 messages but reached
-  only 1,485.25 accepted msg/s during the 60-second window. At a 1,550/s offer,
-  backend CPU peaked at 155.39%, ingress fell to 568.15/s, and 56,226 broker
-  deliveries were unaccounted for at the drain deadline. The load target remains
-  incomplete. Evidence: `sim/output/p3-round3-load/inflight1024-summary.json`,
-  `inflight1024-headroom-summary.json`, and their raw JSONL samples.
-- **D08.07:** Advisory delivery works, but the shared contract specifies no
-  freshness TTL; a valid 48-hour-old advisory is still accepted. Do not invent a
-  TTL without schema-owner agreement.
-- **D08.08:** Blocked on P2's agreed congestion-alert transport contract. Heavy
-  traffic itself is deferred and is not the reason for this blocker.
-- **D10.09:** Sanitized backup archives and checksums are prepared, but a second
-  independent physical drive is unavailable.
-- **D11.05:** Clean Docker rebuild, local quickstart, and tests passed; a clean
-  machine installation was not evidenced.
-- **D11.06:** P3-owned defects were remediated; cross-team/release dependencies
-  remain.
-- **D14.03:** One-command startup, 600-second simulation, and strict smoke passed;
-  P4 backup-video readiness is not evidenced.
-- **D09.13, D11.07, D14.05:** Shared feature-freeze, release-tag, and final demo
-  approval remain external gates. No tag or release was created.
+- `python -m pytest -q`: **362 passed, 1 skipped**, exit 0.
+- `python -m pytest backend/tests -q`: **187 passed**, exit 0.
+- Opt-in live SUMO/MQTT test: **1 passed**, exit 0.
+- `ruff check .`: passed, exit 0.
+- Dashboard: **81 tests passed**, lint and production build passed.
+- Docker Compose validation passed; modified backend image rebuilt and is healthy.
+- PowerShell startup-script parser validation passed.
+- One full 600-second canonical startup/smoke run and the official 300-second
+  M1 run passed.
+- `git diff --check` passes and `git ls-files -u` is empty.
 
-## Evidence and GitHub
+Latest GitHub Actions run 100 (`49493432094`) passed all four jobs on the baseline
+commit above. The live CI job ran 60 simulation seconds and did not test the
+uncommitted Round 4 working tree.
 
-The official M1 evidence is in `sim/output/p3-round3-m1-live-20261215/`.
-Canonical demo logs are under `sim/output/mvp-startup/20261215-105335/`,
-`20261215-110733/`, and `20261215-111917/`. The command/ACK reconciliation and
-checksums are under `sim/output/p3-round3-canonical-demos/`.
+## Remaining gaps and owners
 
-The full acceptance matrix, detailed load accounting, run table, and external
-dependencies are in [`P3_FINAL_MVP_AUDIT.md`](P3_FINAL_MVP_AUDIT.md). Historical
-151-versus-165 test counts cannot be reproduced because their exact source
-snapshots and collection logs were not retained; current discovery has 178 backend
-tests, with no valid test removals in the current diff.
+- **D08.07 advisory freshness:** No maximum age or clock-skew policy is approved.
+  P2/schema owner must define it before backend rejection behavior and tests can
+  be finalized. A 48-hour-old valid advisory was previously accepted.
+- **D08.08 congestion alerts:** Blocked until P2 defines the transport topic and
+  payload; P4/dashboard owner should confirm consumption/rendering after that.
+  No guessed schema or topic was added.
+- **D10.09 physical backup:** A second physically independent drive and
+  verification of the copied archive are required. C: and D: have free space,
+  but physical-disk separation was not established.
+- **D11.05 clean installation:** A clean machine/VM and owner-provided access are
+  needed to produce independent installation evidence.
+- **D14.03 backup video:** P4 must provide the final backup video.
+- **D09.13, D11.07, D14.05:** Team/release owner and P1/P2/P4 must provide shared
+  feature-freeze, release-tag, and final demonstration approvals. No release tag
+  was created.
+- **P1 route review:** Confirm the cause/impact of the aggregated route warnings
+  on the Yerevan network and whether the validated sample is representative.
 
-Remote GitHub Actions has not tested this uncommitted worktree. No commit, push,
-merge, or release tag was created. The branch is suitable for preparing a review
-once the remaining P3 load target and external acceptance gates are acknowledged;
-it is not ready for final release acceptance.
+No model training was required or started. Hardware observed: Intel Core 5 210H
+(8 cores/12 logical processors), 16 GiB RAM, 12 Docker CPUs and 7.6 GiB Docker
+memory, Intel integrated graphics, no NVIDIA GPU. Heavy demand remains deferred.
+
+## Evidence
+
+The complete 48-task matrix, detailed measurements, experiment failures, file
+change list, checksums, and external dependencies are in
+[`P3_FINAL_MVP_AUDIT.md`](P3_FINAL_MVP_AUDIT.md) and the Round 4 handover.
+
+- Round 4 raw results: `sim/output/p3-round4/`
+- Round 4 M1 logs: `sim/output/p3-round4/m1-300s-live/`
+- Round 4 canonical run: `sim/output/mvp-startup/20261215-124600/`
+- Previous three canonical runs: `sim/output/mvp-startup/20261215-105335/`,
+  `20261215-110733/`, and `20261215-111917/`
+- Previous per-signal reconciliation: `sim/output/p3-round3-canonical-demos/`
+
+The prior `P3_ROUND3_HANDOVER.md` and `P3_ROUND3_EVIDENCE.zip` remain preserved.
+The branch is not ready for final release acceptance while the blockers above
+remain.

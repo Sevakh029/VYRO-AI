@@ -55,6 +55,8 @@ def build_random_trips_command(
         str(network_file),
         "--route-file",
         str(route_file),
+        "--output-trip-file",
+        str(route_file.with_suffix(".trips.xml")),
         "--begin",
         "0",
         "--end",

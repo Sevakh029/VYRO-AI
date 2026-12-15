@@ -227,12 +227,11 @@ def evaluate_live_evidence(
     }
     required_ws_topics = required_mqtt_topics | {DECISION_TOPIC}
 
-    def matched_signals(
+    def matching_pairs(
         commands: dict[str, dict[str, object]],
         acknowledgements: dict[str, dict[str, object]],
-    ) -> tuple[set[str], dict[str, str]]:
-        covered: set[str] = set()
-        pairs: dict[str, str] = {}
+    ) -> dict[str, tuple[dict[str, object], dict[str, object]]]:
+        pairs: dict[str, tuple[dict[str, object], dict[str, object]]] = {}
         for command_id, command in commands.items():
             ack = acknowledgements.get(command_id)
             if (
@@ -243,19 +242,50 @@ def evaluate_live_evidence(
                 and ack.get("phase") == command.get("phase")
                 and ack.get("hold_s") == command.get("hold_s")
             ):
-                signal_id = str(command["signal_id"])
-                covered.add(signal_id)
-                pairs[signal_id] = command_id
-        return covered, pairs
+                pairs[command_id] = (command, ack)
+        return pairs
 
-    mqtt_applied, mqtt_pairs = matched_signals(mqtt_commands, mqtt_acks)
-    ws_applied, ws_pairs = matched_signals(ws_commands, ws_acks)
+    mqtt_matched = matching_pairs(mqtt_commands, mqtt_acks)
+    ws_matched = matching_pairs(ws_commands, ws_acks)
+
+    def signal_pairs(
+        matched: dict[str, tuple[dict[str, object], dict[str, object]]],
+    ) -> dict[str, str]:
+        return {
+            str(command["signal_id"]): command_id
+            for command_id, (command, _) in matched.items()
+        }
+
+    mqtt_pairs = signal_pairs(mqtt_matched)
+    ws_pairs = signal_pairs(ws_matched)
+    cross_transport_pairs: dict[str, str] = {}
+    for command_id in sorted(mqtt_matched.keys() & ws_matched.keys()):
+        mqtt_command, mqtt_ack = mqtt_matched[command_id]
+        ws_command, ws_ack = ws_matched[command_id]
+        command_identity = ("command_id", "signal_id", "phase", "hold_s")
+        ack_identity = (*command_identity, "applied")
+        if (
+            all(mqtt_command.get(key) == ws_command.get(key) for key in command_identity)
+            and all(mqtt_ack.get(key) == ws_ack.get(key) for key in ack_identity)
+        ):
+            signal_id = str(mqtt_command["signal_id"])
+            if signal_id in expected_signals:
+                cross_transport_pairs[signal_id] = command_id
+    for signal_id, command_id in cross_transport_pairs.items():
+        mqtt_pairs[signal_id] = command_id
+        ws_pairs[signal_id] = command_id
+
+    mqtt_applied = set(mqtt_pairs)
+    ws_applied = set(ws_pairs)
     missing = {
         "mqtt_intersections": sorted(expected_signals - set(mqtt_states)),
         "websocket_intersections": sorted(expected_signals - set(ws_states)),
         "websocket_decisions": sorted(expected_signals - set(decisions)),
         "mqtt_applied_command_ack": sorted(expected_signals - mqtt_applied),
         "websocket_applied_command_ack": sorted(expected_signals - ws_applied),
+        "cross_transport_applied_command_ack": sorted(
+            expected_signals - set(cross_transport_pairs)
+        ),
         "mqtt_topics": sorted(required_mqtt_topics - set(mqtt_topics)),
         "websocket_topics": sorted(required_ws_topics - set(ws_topics)),
         "mqtt_vehicle_telemetry": not bool(evidence.get("mqtt_vehicle_ids")),
@@ -270,6 +300,7 @@ def evaluate_live_evidence(
         "configured_signals": sorted(expected_signals),
         "mqtt_applied_command_ids_by_signal": mqtt_pairs,
         "websocket_applied_command_ids_by_signal": ws_pairs,
+        "cross_transport_applied_command_ids_by_signal": cross_transport_pairs,
         "mqtt_signal_ids": sorted(set(mqtt_states)),
         "websocket_signal_ids": sorted(set(ws_states)),
         "decision_signal_ids": sorted(set(decisions)),
@@ -395,6 +426,7 @@ def validate_live_result(result: dict[str, object]) -> None:
     for key in (
         "mqtt_applied_command_ids_by_signal",
         "websocket_applied_command_ids_by_signal",
+        "cross_transport_applied_command_ids_by_signal",
     ):
         actual = set(result.get(key, {}))
         if not expected or actual != expected:

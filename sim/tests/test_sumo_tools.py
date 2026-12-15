@@ -65,4 +65,7 @@ def test_random_trips_command_omits_incompatible_threads_option(tmp_path: Path) 
     assert "--threads" not in command
     assert command[command.index("--seed") + 1] == "100"
     assert command[command.index("--period") + 1] == "2.0"
+    assert command[command.index("--output-trip-file") + 1] == str(
+        (tmp_path / "routes.rou.xml").with_suffix(".trips.xml")
+    )
     assert "--validate" in command

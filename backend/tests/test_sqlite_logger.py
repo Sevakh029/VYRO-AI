@@ -331,6 +331,55 @@ def test_logger_can_reopen_after_close(tmp_path) -> None:
     logger.close()
 
 
+def test_fire_and_forget_message_is_persisted_and_drained(tmp_path) -> None:
+    database = tmp_path / "fire-and-forget.db"
+    logger = SQLiteMessageLogger(database)
+
+    logger.enqueue_message(
+        "vyro/v1/vehicle/state",
+        b'{"vehicle_id":"vehicle-1"}',
+        valid=True,
+        schema_version="0.2",
+    )
+    logger.flush(timeout=5)
+
+    with sqlite3.connect(database) as connection:
+        row = connection.execute(
+            "SELECT topic, payload, valid, schema_version FROM received_messages"
+        ).fetchone()
+    metrics = logger.metrics_snapshot()
+    logger.close()
+
+    assert row == (
+        "vyro/v1/vehicle/state",
+        b'{"vehicle_id":"vehicle-1"}',
+        1,
+        "0.2",
+    )
+    assert metrics["queue_depth"] == 0
+    assert metrics["persisted_writes"] == 1
+    assert metrics["write_failures"] == 0
+
+
+def test_fire_and_forget_message_persistence_failure_is_reported(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    logger = SQLiteMessageLogger(tmp_path / "fire-and-forget-failure.db")
+
+    def fail_connect(*args, **kwargs):
+        del args, kwargs
+        raise sqlite3.OperationalError("database unavailable")
+
+    monkeypatch.setattr(sqlite3, "connect", fail_connect)
+    logger.enqueue_message("vyro/v1/vehicle/state", b"payload")
+    logger.flush(timeout=5)
+
+    assert logger.last_error == "database unavailable"
+    assert "SQLite background persistence failed" in caplog.text
+    assert logger.metrics_snapshot()["write_failures"] == 1
+    logger.close()
+
+
 def test_logger_retains_only_configured_number_of_messages(tmp_path) -> None:
     logger = SQLiteMessageLogger(tmp_path / "messages.db")
     logger.retention_limit = 3

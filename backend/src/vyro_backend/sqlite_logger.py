@@ -34,7 +34,7 @@ class _PendingWrite:
     topic: str
     operation: Callable[[sqlite3.Connection], int] | None
     message_record: _MessageRecord | None
-    future: Future[int]
+    future: Future[int] | None
     submitted_at: float
     queued: int
     savepoint_required: bool
@@ -106,6 +106,20 @@ class SQLiteMessageLogger:
         future.add_done_callback(
             lambda completed: self._report_async_failure(topic, completed)
         )
+        self._enqueue_write(
+            _PendingWrite(
+                topic=topic,
+                operation=operation,
+                message_record=message_record,
+                future=future,
+                submitted_at=submitted_at,
+                queued=0,
+                savepoint_required=savepoint_required,
+            )
+        )
+        return future
+
+    def _enqueue_write(self, item: _PendingWrite) -> None:
         with self._queue_condition:
             while self._pending_write_count >= self.max_pending_writes:
                 if self._closed:
@@ -116,18 +130,8 @@ class SQLiteMessageLogger:
                 self._peak_pending_write_count,
                 self._pending_write_count,
             )
-            queued = self._pending_write_count
-            self._write_batch.append(
-                _PendingWrite(
-                    topic=topic,
-                    operation=operation,
-                    message_record=message_record,
-                    future=future,
-                    submitted_at=submitted_at,
-                    queued=queued,
-                    savepoint_required=savepoint_required,
-                )
-            )
+            item.queued = self._pending_write_count
+            self._write_batch.append(item)
             if not self._write_batch_scheduled:
                 self._write_batch_scheduled = True
                 try:
@@ -137,8 +141,15 @@ class SQLiteMessageLogger:
                     self._write_batch_scheduled = False
                     self._pending_write_count -= 1
                     self._queue_condition.notify_all()
-                    future.set_exception(exc)
-        return future
+                    if item.future is None:
+                        self._write_failures += 1
+                        self.last_error = str(exc)
+                        logger.exception(
+                            "Unable to enqueue SQLite message from topic %s",
+                            item.topic,
+                        )
+                        raise RuntimeError("Unable to enqueue SQLite message") from exc
+                    item.future.set_exception(exc)
 
     def _flush_write_batch(self) -> None:
         sleep(0.01)
@@ -209,17 +220,35 @@ class SQLiteMessageLogger:
                 remaining = self._pending_write_count
                 self._queue_condition.notify_all()
 
+            reported_background_failures: set[int] = set()
             for index, item in enumerate(batch):
                 failure = failures[index]
                 if failure is not None:
-                    item.future.set_exception(failure)
+                    if item.future is None:
+                        self.last_error = str(failure)
+                        if id(failure) not in reported_background_failures:
+                            logger.error(
+                                "SQLite background persistence failed for topic %s: %s",
+                                item.topic,
+                                failure,
+                            )
+                            reported_background_failures.add(id(failure))
+                    else:
+                        item.future.set_exception(failure)
                 elif results[index] is not None:
-                    item.future.set_result(results[index])
+                    if item.future is not None:
+                        item.future.set_result(results[index])
                 else:
-                    item.future.set_exception(
-                        RuntimeError("SQLite batch completed without a write result")
-                    )
                     failure = RuntimeError("SQLite batch completed without a write result")
+                    if item.future is None:
+                        self.last_error = str(failure)
+                        logger.error(
+                            "SQLite background persistence failed for topic %s: %s",
+                            item.topic,
+                            failure,
+                        )
+                    else:
+                        item.future.set_exception(failure)
                 with self._queue_condition:
                     self._write_latency_ms.append(
                         (finished_at - item.submitted_at) * 1000
@@ -744,6 +773,36 @@ class SQLiteMessageLogger:
                 error=error,
             ),
             savepoint_required=False,
+        )
+
+    def enqueue_message(
+        self,
+        topic: str,
+        payload: bytes,
+        *,
+        valid: bool = False,
+        error: str | None = None,
+        schema_version: str | None = None,
+    ) -> None:
+        if self._closed:
+            self._reopen()
+        self._enqueue_write(
+            _PendingWrite(
+                topic=topic,
+                operation=None,
+                message_record=_MessageRecord(
+                    topic=topic,
+                    payload=payload,
+                    received_at=self._received_at(),
+                    schema_version=schema_version,
+                    valid=valid,
+                    error=error,
+                ),
+                future=None,
+                submitted_at=monotonic(),
+                queued=0,
+                savepoint_required=False,
+            )
         )
 
     def _reopen(self) -> None:

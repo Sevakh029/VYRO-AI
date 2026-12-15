@@ -218,10 +218,35 @@ class CommandBus:
         if command is None:
             prior_status = self.statuses.get(ack.command_id)
             if prior_status is not None and prior_status.get("status") == "timeout":
+                if (
+                    ack.signal_id != prior_status.get("signal_id")
+                    or ack.phase != prior_status.get("phase")
+                    or ack.hold_s != prior_status.get("hold_s")
+                ):
+                    delayed_status = {
+                        "status": "rejected",
+                        "reason": (
+                            "delayed acknowledgment fields do not match "
+                            "the timed-out command"
+                        ),
+                        "command_id": ack.command_id,
+                        "signal_id": ack.signal_id,
+                        "ack": ack.model_dump(mode="json", by_alias=True),
+                        "topic": "vyro/v1/controller/ack",
+                    }
+                    self.statuses[ack.command_id] = delayed_status
+                    logger.error(
+                        "Delayed acknowledgment %s does not match the timed-out command",
+                        ack.command_id,
+                    )
+                    self._publish_status(delayed_status)
+                    return False
                 status = "delayed_applied" if ack.applied else "delayed_rejected"
                 delayed_status = {
                     "status": status,
                     "reason": ack.reason,
+                    "command_id": ack.command_id,
+                    "signal_id": ack.signal_id,
                     "ack": ack.model_dump(mode="json", by_alias=True),
                     "topic": "vyro/v1/controller/ack",
                 }
@@ -296,6 +321,8 @@ class CommandBus:
                     "reason": "acknowledgment timeout",
                     "command_id": command_id,
                     "signal_id": command.signal_id,
+                    "phase": command.phase,
+                    "hold_s": command.hold_s,
                     "topic": "vyro/v1/controller/ack",
                 }
         if command is not None:

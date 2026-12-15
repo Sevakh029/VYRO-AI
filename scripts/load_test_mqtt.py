@@ -23,6 +23,8 @@ TOPIC = "vyro/v1/vehicle/state"
 VEHICLES_PER_LOAD_RUN = 200
 PUBLISHER_MAX_INFLIGHT_MESSAGES = 1024
 MIN_BACKEND_INGRESS_RATE_MSG_S = 1500.0
+BROKER_DROP_METRIC = "$SYS/broker/publish/messages/dropped"
+BROKER_STORED_METRIC = "$SYS/broker/messages/stored"
 
 
 def utc_now() -> str:
@@ -84,7 +86,7 @@ def _docker_python(script: str) -> dict[str, Any]:
         raise RuntimeError("Backend container query returned invalid JSON") from exc
 
 
-def sqlite_run_counts(run_id: str) -> dict[str, int]:
+def sqlite_run_counts(run_id: str) -> dict[str, Any]:
     script = f"""
 import json, sqlite3
 c=sqlite3.connect('/app/data/vyro_messages.db')
@@ -93,7 +95,13 @@ row=c.execute(
  'from received_messages where topic=? and cast(payload as text) like ?',
  ('{TOPIC}', '%{run_id}-%')
 ).fetchone()
-print(json.dumps({{'persisted': row[0], 'accepted': row[1], 'rejected': row[2]}}))
+reasons=c.execute(
+ 'select coalesce(error, \"<none>\"), count(*) from received_messages '
+ 'where topic=? and valid=0 and cast(payload as text) like ? group by error',
+ ('{TOPIC}', '%{run_id}-%')
+).fetchall()
+print(json.dumps({{'persisted': row[0], 'accepted': row[1], 'rejected': row[2],
+'rejection_reasons': dict(reasons)}}))
 """
     return _docker_python(script)
 
@@ -157,6 +165,56 @@ def docker_resources() -> dict[str, Any]:
         return {"error": str(exc)}
 
 
+def docker_container_states() -> dict[str, Any]:
+    try:
+        result = subprocess.run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.Name}}|{{.State.Status}}|{{.RestartCount}}|"
+                "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+                "vyro-backend",
+                "vyro-mosquitto",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"error": str(exc)}
+    if result.returncode:
+        return {"error": result.stderr.strip()}
+    states: dict[str, dict[str, Any]] = {}
+    for line in result.stdout.splitlines():
+        name, status, restarts, health = line.strip().split("|", maxsplit=3)
+        states[name.lstrip("/")] = {
+            "status": status,
+            "restart_count": int(restarts),
+            "health": health,
+        }
+    return states
+
+
+def container_restarts_unchanged(
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> bool:
+    if not before or "error" in before or not after or "error" in after:
+        return False
+    if before.keys() != after.keys():
+        return False
+    return all(
+        before[name].get("status") == "running"
+        and after[name].get("status") == "running"
+        and before[name].get("restart_count") == after[name].get("restart_count")
+        and before[name].get("health") in {"healthy", "none"}
+        and after[name].get("health") in {"healthy", "none"}
+        for name in before
+    )
+
+
 def backend_drain_completed(
     *,
     expected_messages: int,
@@ -190,6 +248,7 @@ def backend_acceptance_passed(
     sqlite_accepted: int,
     sqlite_rejected: int,
     publish_failures: int,
+    all_rejections_rate_limited: bool = True,
 ) -> bool:
     return (
         drain_completed
@@ -198,12 +257,12 @@ def backend_acceptance_passed(
         and pubacks == queued
         and broker_delivered == pubacks
         and backend_received == pubacks
-        and backend_accepted == pubacks
-        and backend_rejected == 0
-        and sqlite_persisted == pubacks
-        and sqlite_accepted == pubacks
-        and sqlite_rejected == 0
+        and backend_accepted + backend_rejected == backend_received
+        and sqlite_persisted == backend_received
+        and sqlite_accepted == backend_accepted
+        and sqlite_rejected == backend_rejected
         and publish_failures == 0
+        and all_rejections_rate_limited
     )
 
 
@@ -284,6 +343,12 @@ def main() -> int:
     counts_lock = threading.Lock()
     pubacks = 0
     broker_delivered = 0
+    broker_system_metrics: dict[str, int | str] = {}
+    broker_metrics_ready = threading.Event()
+
+    def broker_system_snapshot() -> dict[str, int | str]:
+        with counts_lock:
+            return dict(broker_system_metrics)
 
     subscriber = Client(
         CallbackAPIVersion.VERSION2,
@@ -313,7 +378,13 @@ def main() -> int:
             connection_errors.append(f"observer MQTT connect rejected: {reason_code}")
             connected.set()
             return
-        result, _ = client.subscribe(TOPIC, qos=0)
+        result, _ = client.subscribe(
+            [
+                (TOPIC, 0),
+                (BROKER_DROP_METRIC, 0),
+                (BROKER_STORED_METRIC, 0),
+            ]
+        )
         if result != mqtt.MQTT_ERR_SUCCESS:
             connection_errors.append(
                 f"observer MQTT subscribe failed with code {result}"
@@ -349,7 +420,20 @@ def main() -> int:
     def on_sub_message(client: object, userdata: object, message: object) -> None:
         nonlocal broker_delivered
         del client, userdata
-        if run_id.encode("ascii") + b"-" in bytes(message.payload):
+        topic = str(getattr(message, "topic", ""))
+        raw_payload = bytes(message.payload)
+        if topic.startswith("$SYS/"):
+            raw_value = raw_payload.decode("ascii", errors="replace")
+            try:
+                value: int | str = int(raw_value)
+            except ValueError:
+                value = raw_value
+            with counts_lock:
+                broker_system_metrics[topic] = value
+                if BROKER_DROP_METRIC in broker_system_metrics:
+                    broker_metrics_ready.set()
+            return
+        if run_id.encode("ascii") + b"-" in raw_payload:
             with counts_lock:
                 broker_delivered += 1
 
@@ -376,6 +460,8 @@ def main() -> int:
     if not connected.wait(10) or connection_errors:
         error = "; ".join(connection_errors) or "subscription timed out"
         raise RuntimeError(f"load-test observer could not subscribe: {error}")
+    if not broker_metrics_ready.wait(3):
+        raise RuntimeError("Mosquitto did not publish its dropped-message counter")
 
     publisher.connect(args.host, args.port, keepalive=10)
     publisher.loop_start()
@@ -386,6 +472,8 @@ def main() -> int:
     before_ingestion = get_json("http://127.0.0.1:8000/metrics/ingestion").get(TOPIC, {})
     before_persistence = get_json("http://127.0.0.1:8000/metrics/persistence")
     before_command_latency = get_json("http://127.0.0.1:8000/metrics/command-latency")
+    containers_before = docker_container_states()
+    broker_system_before = broker_system_snapshot()
     started_at = utc_now()
     commands_before = sqlite_command_counts(started_at)
     resource_samples: list[dict[str, Any]] = []
@@ -408,6 +496,7 @@ def main() -> int:
                 "ingestion": get_json("http://127.0.0.1:8000/metrics/ingestion").get(TOPIC, {}),
                 "persistence": get_json("http://127.0.0.1:8000/metrics/persistence"),
                 "resources": docker_resources(),
+                "broker_system": broker_system_snapshot(),
             }
             raw_samples.append(sample)
             resource_samples.append(sample["resources"])
@@ -449,6 +538,7 @@ def main() -> int:
     with counts_lock:
         broker_delivered_at_window_end = broker_delivered
         puback_count_at_window_end = pubacks
+        broker_system_at_window_end = dict(broker_system_metrics)
     publish_deadline = time.monotonic() + 30
     while time.monotonic() < publish_deadline:
         with counts_lock:
@@ -504,7 +594,21 @@ def main() -> int:
     commands_after = sqlite_command_counts(started_at)
     run_database = sqlite_run_counts(run_id)
     after_resources = docker_resources()
+    broker_system_after_drain = broker_system_snapshot()
     persisted_run = int(run_database["persisted"])
+    rejection_reasons = run_database.get("rejection_reasons", {})
+    all_rejections_rate_limited = (
+        sum(int(count) for count in rejection_reasons.values())
+        == int(run_database["rejected"])
+        and all(reason == "rate limit exceeded" for reason in rejection_reasons)
+    )
+    drop_count_before = broker_system_before.get(BROKER_DROP_METRIC)
+    drop_count_after = broker_system_after_drain.get(BROKER_DROP_METRIC)
+    broker_drop_delta = (
+        int(drop_count_after) - int(drop_count_before)
+        if isinstance(drop_count_before, int) and isinstance(drop_count_after, int)
+        else None
+    )
 
     with counts_lock:
         delivered_count = broker_delivered
@@ -546,6 +650,7 @@ def main() -> int:
         sqlite_accepted=int(run_database["accepted"]),
         sqlite_rejected=int(run_database["rejected"]),
         publish_failures=publish_failures,
+        all_rejections_rate_limited=all_rejections_rate_limited,
     )
     backend_completion_time_s = round(time.monotonic() - window_ended, 3)
 
@@ -569,6 +674,16 @@ def main() -> int:
         if recovery_db["accepted"] >= 10:
             break
         time.sleep(0.5)
+    containers_after = docker_container_states()
+    no_unexpected_restarts = container_restarts_unchanged(
+        containers_before,
+        containers_after,
+    )
+    backend_acceptance = (
+        backend_acceptance
+        and no_unexpected_restarts
+        and broker_drop_delta == 0
+    )
     publisher.disconnect()
     publisher.loop_stop()
     subscriber.disconnect()
@@ -655,10 +770,18 @@ def main() -> int:
         "sqlite_rejected_run_messages": (
             int(run_database["rejected"]) if run_database else None
         ),
+        "sqlite_rejection_reasons": rejection_reasons,
+        "all_rejections_rate_limited": all_rejections_rate_limited,
         "loss": {
             "publisher_to_broker": max(0, queued_for_publish - puback_count),
             "broker_to_observer": max(0, puback_count - delivered_count),
             "broker_to_backend": max(0, puback_count - received_delta),
+            "broker_drop_counter_delta": broker_drop_delta,
+            "broker_to_backend_unaccounted_after_drop_counter": (
+                max(0, puback_count - received_delta - broker_drop_delta)
+                if broker_drop_delta is not None
+                else None
+            ),
             "backend_to_sqlite": (
                 max(0, received_delta - persisted_run)
             ),
@@ -666,6 +789,13 @@ def main() -> int:
         "backend_drain_expected_messages": expected_backend_messages,
         "backend_drain_completed": backend_drain_ok,
         "backend_acceptance_passed": backend_acceptance,
+        "broker_system_metrics_before": broker_system_before,
+        "broker_system_metrics_at_window_end": broker_system_at_window_end,
+        "broker_system_metrics_after_drain": broker_system_after_drain,
+        "broker_publish_messages_dropped_delta": broker_drop_delta,
+        "backend_service_states_before": containers_before,
+        "backend_service_states_after": containers_after,
+        "no_unexpected_service_restarts": no_unexpected_restarts,
         "backend_completion_time_after_window_s": backend_completion_time_s,
         "persistence_drain_error": drain_error,
         "backend_queue_depth_after_drain": persistence_after.get("queue_depth"),

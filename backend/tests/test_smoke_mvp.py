@@ -117,7 +117,54 @@ def test_full_coverage_requires_each_signal_on_both_transports() -> None:
     assert result["complete"] is True
     assert set(result["mqtt_applied_command_ids_by_signal"]) == SIGNALS
     assert set(result["websocket_applied_command_ids_by_signal"]) == SIGNALS
+    assert set(result["cross_transport_applied_command_ids_by_signal"]) == SIGNALS
+    assert (
+        result["mqtt_applied_command_ids_by_signal"]
+        == result["websocket_applied_command_ids_by_signal"]
+        == result["cross_transport_applied_command_ids_by_signal"]
+    )
     assert set(result["decision_signal_ids"]) == SIGNALS
+
+
+def test_cross_transport_requires_same_command_and_applied_ack_ids() -> None:
+    evidence = complete_evidence()
+    websocket_command = command("signal-b")
+    websocket_command["command_id"] = "websocket-only-command"
+    evidence["websocket_commands"].pop("cmd-signal-b")
+    evidence["websocket_acks"].pop("cmd-signal-b")
+    evidence["websocket_commands"]["websocket-only-command"] = websocket_command
+    evidence["websocket_acks"]["websocket-only-command"] = ack(websocket_command)
+
+    result = smoke_mvp.evaluate_live_evidence(evidence, SIGNALS)
+
+    assert result["complete"] is False
+    assert result["missing"]["cross_transport_applied_command_ack"] == ["signal-b"]
+    assert result["cross_transport_applied_command_ids_by_signal"] == {
+        "signal-a": "cmd-signal-a"
+    }
+
+
+@pytest.mark.parametrize(
+    ("field", "mqtt_value", "websocket_value"),
+    [
+        ("phase", 0, 1),
+        ("hold_s", 5.0, 6.0),
+    ],
+)
+def test_cross_transport_requires_identical_command_fields(
+    field, mqtt_value, websocket_value
+) -> None:
+    evidence = complete_evidence()
+    websocket_command = evidence["websocket_commands"]["cmd-signal-b"]
+    websocket_command[field] = websocket_value
+    evidence["websocket_acks"]["cmd-signal-b"][field] = websocket_value
+    evidence["mqtt_commands"]["cmd-signal-b"][field] = mqtt_value
+    evidence["mqtt_acks"]["cmd-signal-b"][field] = mqtt_value
+
+    result = smoke_mvp.evaluate_live_evidence(evidence, SIGNALS)
+
+    assert result["complete"] is False
+    assert result["missing"]["cross_transport_applied_command_ack"] == ["signal-b"]
 
 
 def test_partial_signal_acknowledgements_cannot_pass_full_coverage() -> None:

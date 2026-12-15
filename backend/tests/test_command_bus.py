@@ -296,6 +296,56 @@ def test_delayed_acknowledgement_after_timeout_is_recorded() -> None:
     bus.close()
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"signal_id": "other-signal"},
+        {"phase": 0},
+        {"hold_s": 14.0},
+    ],
+)
+def test_mismatched_delayed_acknowledgement_is_not_applied(changes) -> None:
+    bus = CommandBus(lambda command: None, timeout_s=0.01)
+    command = bus.publish("signal-1", 1, 15, "pressure")
+    time.sleep(0.03)
+    ack_fields = {
+        "command_id": command.command_id,
+        "signal_id": command.signal_id,
+        "phase": command.phase,
+        "hold_s": command.hold_s,
+        "applied": True,
+        "reason": "applied late",
+        "ts_utc": datetime.now(UTC),
+        **changes,
+    }
+    ack = ControllerAck(**ack_fields)
+
+    assert bus.acknowledge(ack) is False
+    assert bus.statuses[command.command_id]["status"] == "rejected"
+    assert bus.statuses[command.command_id]["status"] != "delayed_applied"
+    bus.close()
+
+
+def test_valid_delayed_acknowledgement_is_counted_once() -> None:
+    bus = CommandBus(lambda command: None, timeout_s=0.01)
+    command = bus.publish("signal-1", 1, 15, "pressure")
+    time.sleep(0.03)
+    ack = ControllerAck(
+        command_id=command.command_id,
+        signal_id=command.signal_id,
+        phase=command.phase,
+        hold_s=command.hold_s,
+        applied=True,
+        reason="applied late",
+        ts_utc=datetime.now(UTC),
+    )
+
+    assert bus.acknowledge(ack) is True
+    assert bus.acknowledge(ack) is False
+    assert bus.statuses[command.command_id]["status"] == "duplicate"
+    bus.close()
+
+
 def test_timeout_status_includes_command_id_for_persistence() -> None:
     statuses = []
     bus = CommandBus(lambda command: None, timeout_s=0.01, status_callback=statuses.append)
