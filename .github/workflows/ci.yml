@@ -85,7 +85,6 @@ jobs:
           done
           test "$(stat -c %u mosquitto/data/passwords)" = "$(id -u)"
           test -r mosquitto/data/passwords
-          python sim/run_demand_scenario.py --seed 100 --scenario normal --output-dir sim/output/d04_seed100 --additional-files sim/plans/yerevan_v0_webster.add.xml
           python scripts/run_m1_live.py --live-seconds 60 --broker-kill-after 40 --realtime-delay 1 --broker-config-path "$BROKER_CONFIG_PATH" --broker-password-file "$BROKER_PASSWORD_PATH"
       - name: Collect AppArmor diagnostics on live-M1 failure
         if: failure()

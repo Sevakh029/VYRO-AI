@@ -2,12 +2,13 @@
 
 **Audit date:** 2026-12-15
 **Branch:** `fix/p3-final-mvp-remediation`
-**Audited HEAD:** `f3e89f6b868d5f2fb6849ee077b25ddb8e92b61b`
-**Working tree:** contains the uncommitted changes listed below; no commit, push, merge, or tag was made.
+**Audited HEAD:** `d68851bbb7bc8e37a66334f8d782cd8a1e838f5d`
+**Merge in progress:** `origin/main` at `923faba88991f18bd2a9a9b67bf0403078b1aa78`
+**Working tree:** merge resolution is uncommitted; no commit, push, or tag was made.
 
 ## Overall status
 
-**PARTIAL.** The 300-second M1 control-loop and broker-fallback run, strict live smoke, three complete normal-demand demonstrations, and the independent recovery checks have evidence. The 1,500 msg/s backend-processing target was not reached, nine commands per demo timed out at the simulator-end boundary, and external release/backup-video/alert-contract gates remain open.
+**PARTIAL.** The 300-second M1 control-loop and broker-fallback run, strict live smoke, and independent recovery checks have evidence. Three earlier normal-demand demonstrations used the superseded seed-100 configuration and each recorded nine simulator-end timeouts; they do not establish acceptance for the approved seed-102 configuration. The 1,500 msg/s backend-processing target and external release/backup-video/alert-contract gates remain open.
 
 ### Task-count reconciliation
 
@@ -15,8 +16,8 @@ The prior report gave aggregate counts of **31 VERIFIED, 10 PARTIAL, 4 BLOCKED, 
 
 | Final status | Count |
 |---|---:|
-| VERIFIED | 36 |
-| PARTIAL | 8 |
+| VERIFIED | 34 |
+| PARTIAL | 10 |
 | BLOCKED | 4 |
 | DEFERRED | 0 |
 | **Total** | **48** |
@@ -62,14 +63,14 @@ Heavy-demand remains deferred by the approved scope decision; it is not one of t
 | D08.07 | PARTIAL | Current advisory flow persists and broadcasts; a 48-hour stale advisory is also accepted because no freshness policy is defined. |
 | D08.08 | BLOCKED | P2 has no agreed congestion-alert transport schema/topic for backend WebSocket delivery. |
 | D08.09 | VERIFIED | `docs/topics.md` was reconciled with current topics, REST endpoints, and WebSocket events. |
-| D09.07 | VERIFIED | One-command startup activates the configured policy, waits for health, and runs strict smoke. |
+| D09.07 | PARTIAL | Startup now uses the canonical seed-102 config and generated routes; full live startup acceptance has not been rerun after merge resolution. |
 | D09.08 | VERIFIED | Full smoke requires fresh telemetry, decisions, and correctly matched applied ACKs on MQTT and WebSocket for all nine signals. |
 | D09.09 | VERIFIED | Docker base images are digest-pinned and backend dependencies locked; clean rebuild passed. |
 | D09.13 | BLOCKED | Feature-freeze acceptance awaits shared P1/P2/P4 evidence and approval. |
 | D10.07 | PARTIAL | Shutdown behavior was hardened; nine commands still time out at the exact simulation-end boundary in each full run. |
 | D10.08 | VERIFIED | All nine fallback signals observed about 3.82 wall-clock seconds after broker interruption. |
 | D10.09 | PARTIAL | Sanitized source/evidence and Docker-image backups are prepared and checksummed; only one physical drive is available. |
-| D10.13 | VERIFIED | Three consecutive supervised normal/seed-100 runs each reached 600 simulation seconds and passed 9/9 smoke coverage; boundary timeouts are disclosed below. |
+| D10.13 | PARTIAL | Three historical normal/seed-100 runs passed 9/9 smoke coverage but do not use the approved seed-102 config and each had nine boundary timeouts. |
 | D11.05 | PARTIAL | Clean Docker rebuild, local suites, and quickstart passed; no clean-machine installation was performed. |
 | D11.06 | PARTIAL | P3-owned blockers were remediated; cross-team alert, archive, and release dependencies remain. |
 | D11.07 | BLOCKED | Release-tag readiness requires final approval; no tag was created or moved. |
@@ -82,7 +83,7 @@ Heavy-demand remains deferred by the approved scope decision; it is not one of t
 |---|---|---|
 | High | The former smoke test accepted health/MQTT/WebSocket connectivity without proving live control; earlier output had nine intersections but only four matching applied ACKs. | `scripts/smoke_mvp.py` now independently requires all configured signals' fresh telemetry, controller decisions, matched command/ACK pairs, and WebSocket delivery. Negative tests cover missing signal coverage, stale/retained/malformed/unmatched/rejected evidence. |
 | High acceptance gap | Load harness drained against requested submissions, including messages refused before enqueue, so it could report false incomplete-drain results. | Drain accounting now follows broker-delivered run IDs and independently checks backend receipt and SQLite persistence. Regression tests were added. Corrected run still fails the genuine 1,500/s acceptance target. |
-| Medium | After SUMO exited, the orchestrator continued publishing during the backend stale-state grace period, producing 45 timeout statuses per unsupervised run. | `scripts/start_mvp.ps1 -WaitForCompletion` waits for the configured end and stops the orchestrator immediately. Supervised runs now have nine final-boundary timeouts rather than 45; the remaining batch is still a documented limitation. |
+| Medium | The orchestrator continued publishing near simulator shutdown, producing nine final-boundary timeout statuses in each earlier seed-100 run. | `scripts/start_mvp.ps1 -WaitForCompletion` now stops the orchestrator ten simulation seconds before the end and verifies pending-command drain and unchanged fallback count. This revised shutdown path still needs a complete live demo run. |
 | Medium | PowerShell `Start-Process` with redirected streams exposed no `ExitCode` on the returned process object. The first supervised attempt therefore returned a false failure despite reaching simulation end. | The workflow now emits an explicit diagnostic and requires the terminal `end_reached` tick at the configured simulation time before reporting completion. The failed attempt is retained at `sim/output/mvp-startup/20261215-023746/`; it is excluded from the three successful runs. |
 | High acceptance gap | At 1,500 requested publications/s, the bounded publisher refused 50,014 submissions; the actual accepted rate was 583.35/s. Backend CPU peaked at 93.06%. | Validation, bounded queues, persistence, and safety behavior were not weakened. No speculative timeout/queue increase was made. The CPU hotspot is not yet isolated; D07.08 remains PARTIAL. |
 | Medium / policy gap | A 48-hour-old advisory with a valid schema was accepted and broadcast. | No stale-advisory TTL is defined by the shared contract. No TTL was invented; D08.07 remains PARTIAL pending an agreed policy. |
@@ -90,7 +91,7 @@ Heavy-demand remains deferred by the approved scope decision; it is not one of t
 
 ### Backend test-count discrepancy
 
-The previous report's 151 backend passes were a stale snapshot, not missing or overwritten tests. Current discovery reports **167 backend passes**. Sixteen focused cases are now present for the backend regressions (including strict smoke acceptance, ingestion/backpressure, and retention); no removed backend tests were found. The separately reported 165 was an intermediate run before the last two cases were included. Final results: `python -m pytest -q` is **332 passed, 1 skipped**, and `python -m pytest backend/tests -q` is **167 passed**. The one full-suite skip is the opt-in live test; it was run separately with its documented opt-in and passed.
+The earlier 151- and 165-pass reports were stale snapshots from different test collections, not evidence that tests were removed. The prior remediation checkout collected 167 backend tests; the merge-resolution regression tests add two more, so current backend discovery reports **169 passed**. No valid tests were removed or overwritten. Current results are `python -m pytest -q`: **339 passed, 1 skipped**, and `python -m pytest backend/tests -q`: **169 passed**. The opt-in live test was run separately with its documented opt-in and passed.
 
 ## Official M1 and command latency
 
@@ -136,9 +137,9 @@ Requested call rate is not reported as achieved throughput. The acceptance targe
 - Duplicate, delayed, unmatched, and timeout ACK cases are covered by command-bus tests. No separate expiry policy is specified by the current command contract.
 - Advisory live test used `vyro/v1/vehicle/advisory`: two current valid deliveries, duplicate delivery, one 48-hour stale advisory accepted/broadcast, and two malformed/missing-field rejections; three valid rows persisted in SQLite. Evidence: `sim/output/p3-round2-advisory-live/evidence.json`.
 
-## Three consecutive full demo runs
+## Three historical full demo runs
 
-All three runs used `scripts/demo_config.json` (normal scenario, seed 100, VYRO policy, 600 simulation seconds), returned success from `scripts/start_mvp.ps1 -WaitForCompletion`, and passed strict startup smoke with nine configured signals represented on MQTT and WebSocket. Full per-run smoke output is in each `smoke.log`; command/status reconciliation is in each `command-ack-final.json`.
+All three runs used the superseded `scripts/demo_config.json` (normal scenario, seed 100, VYRO policy, 600 simulation seconds), returned success from `scripts/start_mvp.ps1 -WaitForCompletion`, and passed strict startup smoke with nine configured signals represented on MQTT and WebSocket. They are retained as historical engineering evidence only; they do not satisfy the canonical seed-102 demo requirement. Full per-run smoke output is in each `smoke.log`; command/status reconciliation is in each `command-ack-final.json`.
 
 | Run ID | Startup duration | Simulation | Published | Applied | Rejected | Timeout | Signal coverage |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -146,27 +147,34 @@ All three runs used `scripts/demo_config.json` (normal scenario, seed 100, VYRO 
 | `20261215-025112` | 44.755 s | 600 s | 819 | 801 | 9 | 9 | 9/9 applied |
 | `20261215-025500` | 51.473 s | 600 s | 783 | 739 | 35 | 9 | 9/9 applied |
 
-The nine timeouts in each run are commands left pending at the final simulation boundary; they are not counted as applied. The runs are successful for startup, duration, and all-signal smoke acceptance, but are not error-free. Compose was stopped after each run's SQLite reconciliation. The earlier failed supervised attempt `20261215-023746` is not counted in the consecutive sequence.
+The nine timeouts in each run are commands left pending at the final simulation boundary; they are not counted as applied. Compose was stopped after each run's SQLite reconciliation. The earlier failed supervised attempt `20261215-023746` is not counted in the sequence.
+
+## Merge-resolution changes
+
+`sim/demo_mvp.json` is the sole active demo configuration: normal/VYRO, seed 102, and 600 seconds. `sim/generate_demo_routes.py` now generates the configured route using the shared SUMO command builder, and `scripts/run_m1_live.py` invokes it rather than relying on ignored seed-specific files from a developer checkout. The CI live job no longer generates unrelated seed-100 routes. The P3 startup preflight, Compose/dashboard health checks, strict smoke, evidence logging, and process cleanup are retained alongside upstream's configured signal file, realtime pacing, tripinfo output, and selected seed.
+
+The full-demo shutdown now stops the orchestrator before SUMO's end and checks pending commands, cumulative fallback count, and orchestrator state through the additive `/metrics/command-status` endpoint. This is source-level remediation only until a complete live run verifies it. The clean-checkout route-generation tests do not substitute for M1 or demo acceptance.
+
+`docs/MVP_SCOPE_DECISION.md` remains authoritative: normal traffic is mandatory; heavy demand and its experiment matrix are post-MVP deferred. No congestion-alert topic was invented because P2 still has not provided an agreed transport contract. The advisory contract requires UTC timestamps but defines no maximum age; stale valid advisories remain accepted by the backend.
 
 ## Verification results
 
 | Command/check | Result |
 |---|---|
-| `python -m pytest -q` | 332 passed, 1 skipped |
-| `python -m pytest backend/tests -q` | 167 passed |
-| Opt-in live MQTT/SUMO pytest | 1 passed in 10.02 s with `VYRO_RUN_MQTT_E2E=1`, Docker Mosquitto, SUMO, and local configuration |
+| `python -m pytest -q` | 339 passed, 1 skipped |
+| `python -m pytest backend/tests -q` | 169 passed |
+| Opt-in live MQTT/SUMO pytest | 1 passed in 2.61 s with `VYRO_RUN_MQTT_E2E=1`, Compose Mosquitto, and SUMO; temporary broker container/network were removed |
 | `python -m ruff check .` | Passed |
-| Python coverage | 83%; 2,515 statements, 416 missed |
-| Dashboard `npm ci` | Passed |
+| Dashboard `npm ci` | Passed from merged lockfile |
 | Dashboard lint | Passed |
-| Dashboard tests | 11 files, 43 tests passed using `npm test -- --maxWorkers=2` |
+| Dashboard tests | 23 files, 81 tests passed using `npm.cmd --prefix dashboard test -- --maxWorkers=2` |
 | Dashboard production build | Passed |
 | Dependency audit note | `npm ci` reports one low-severity npm advisory; no unrelated dependency change was made. |
 | `docker compose config --quiet` | Passed |
-| Clean Docker image rebuild | Passed; pinned backend/dashboard images rebuilt |
-| Docker Compose health and dashboard | Broker/backend healthy; dashboard HTTP 200 |
-| Full live smoke | Passed in all three accepted demo runs; 9/9 telemetry/decision/applied-pair coverage independently required on MQTT and WebSocket |
-| `git diff --check` | Passed after final edits |
+| PowerShell parser validation | `scripts/start_mvp.ps1` parsed without syntax errors |
+| Clean Docker image rebuild / full Compose startup | Not rerun after merge resolution |
+| Full live smoke / full 600-second demo | Not rerun after merge resolution; prior seed-100 runs are historical only |
+| `git diff --check` and `git diff --cached --check` | Passed; Git reported CRLF normalization warnings only. `git ls-files -u` is empty and no conflict markers remain. |
 
 Remote GitHub Actions run 95 passed on the branch's old commit `f3e89f6`; it does **not** validate the current uncommitted worktree.
 
@@ -186,10 +194,12 @@ Known limits: the network has one valid green phase per signal; no alternate pha
 
 ## Changed source, tests, and documentation
 
+- `.github/workflows/ci.yml`
 - `README.md`
 - `backend/Dockerfile`
 - `backend/requirements.lock` (new)
 - `backend/src/vyro_backend/app.py`
+- `backend/src/vyro_backend/command_bus.py`
 - `backend/src/vyro_backend/message_handler.py`
 - `backend/src/vyro_backend/mqtt_subscriber.py`
 - `backend/src/vyro_backend/sqlite_logger.py`
@@ -200,14 +210,22 @@ Known limits: the network has one valid green phase per signal; no alternate pha
 - `backend/tests/test_smoke_mvp.py` (new)
 - `compose.yaml`
 - `dashboard/Dockerfile`
+- `dashboard/src/store.test.ts`
 - `docs/P3_FINAL_MVP_AUDIT.md`
 - `docs/status_P3.md`
 - `docs/topics.md`
+- `docs/scenarios.md`
 - `pyproject.toml`
-- `scripts/demo_config.json` (new)
 - `scripts/load_test_mqtt.py` (new)
+- `scripts/README.md`
 - `scripts/run_m1_live.py`
 - `scripts/smoke_mvp.py`
 - `scripts/start_mvp.ps1`
-- `sim/tests/test_load_test_mqtt.py` (new)
+- `sim/generate_demo_routes.py` (new)
+- `sim/README.md`
+- `sim/tests/test_demo_config.py`
+- `sim/tests/test_generate_demo_routes.py` (new)
 - `sim/tests/test_m1_live_harness.py`
+- `backend/tests/test_app_wiring.py`
+- `backend/tests/test_command_bus.py`
+- `sim/tests/test_load_test_mqtt.py` (new)

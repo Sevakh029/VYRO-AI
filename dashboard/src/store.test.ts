@@ -70,6 +70,25 @@ describe("dashboard store", () => {
     expect(fromLocalTime.vehicles["vehicle-2"].lastUpdated).toBe(receivedAt);
   });
 
+  it("keeps a 48-hour-old advisory timestamp stale instead of fresh", () => {
+    const timestamp = new Date(receivedAt - 48 * 60 * 60 * 1000).toISOString();
+    const store = receive(
+      {
+        topic: "vyro/v1/vehicle/advisory",
+        schema_version: "0.2",
+        vehicle_id: "vehicle-1",
+        advisory_type: "risk",
+        message: "Collision risk",
+        ts_utc: timestamp,
+      },
+      receivedAt,
+    );
+    const advisory = store.advisories["vehicle-1"];
+
+    expect(advisory.lastUpdated).toBe(Date.parse(timestamp));
+    expect(isStale(advisory, receivedAt)).toBe(true);
+  });
+
   it("keeps the latest state per pid and marks it stale on reconnect without duplication", () => {
     const populated = dashboardStoreReducer(receive(vehicle("vehicle-1")), {
       type: "message",

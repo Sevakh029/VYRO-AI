@@ -29,6 +29,7 @@ types, and tests to stay synchronized. Freeze to v1.0 only after v0.2 validation
 | `/state` | GET | Latest in-memory vehicle, intersection, command, and scenario state. |
 | `/scenario` | POST | Start, stop, or reset the `fixed` or `vyro` policy. |
 | `/metrics/command-latency` | GET | Command-to-acknowledgement latency histogram. |
+| `/metrics/command-status` | GET | Pending command count, cumulative fallback count, and orchestrator running state. |
 | `/metrics/ingestion` | GET | Per-topic received, accepted, and rejected message counters. |
 | `/metrics/persistence` | GET | SQLite queue and write-latency metrics. |
 | `/ws` | WebSocket | Validated MQTT messages and backend status/decision events. |
@@ -36,7 +37,10 @@ types, and tests to stay synchronized. Freeze to v1.0 only after v0.2 validation
 Valid `vyro/v1/vehicle/advisory` messages are schema-validated, persisted,
 and broadcast over `/ws` with the MQTT topic attached. The dashboard recognizes
 the same topic and stores advisories by vehicle ID. Invalid advisory payloads
-are rejected by backend validation and do not become WebSocket events.
+are rejected by backend validation and do not become WebSocket events. The
+shared contract requires a UTC timestamp but defines no maximum message age, so
+the backend does not reject an otherwise valid advisory solely because it is
+old.
 
 The congestion detector currently has no backend/MQTT event contract or
 WebSocket alert event. Do not infer a topic or payload until P2 supplies the

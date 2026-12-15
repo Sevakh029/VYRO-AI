@@ -95,16 +95,16 @@ $env:SUMO_HOME = "C:\Program Files (x86)\SUMO"
 .\scripts\start_mvp.ps1
 ```
 
-The script reads `scripts/demo_config.json`, starts and health-checks the
-Compose services, launches the SUMO bridge, explicitly activates the configured
-policy through `/scenario`, and runs full live smoke acceptance. It fails unless
-all configured signals have fresh telemetry, decisions, MQTT command/ACK pairs,
-and matching WebSocket-delivered command/ACK pairs. Stop the bridge and stack
-with `.\scripts\start_mvp.ps1 -Stop`.
-For a complete unattended run through the configured simulation end, use
-`.\scripts\start_mvp.ps1 -WaitForCompletion`; it waits for SUMO to finish and
-stops the orchestrator immediately so it cannot publish against ended simulation
-state. The Compose stack remains available until `-Stop` is run.
+The script uses the approved `sim/demo_mvp.json` configuration (normal/VYRO,
+seed 102, 600 seconds), generates routes from that configuration, starts and
+health-checks the Compose services, launches the SUMO bridge, and runs full live
+smoke acceptance. It fails unless all configured signals have fresh telemetry,
+decisions, MQTT command/ACK pairs, and matching WebSocket-delivered command/ACK
+pairs. Stop the bridge and stack with `.\scripts\start_mvp.ps1 -Stop`.
+For an unattended run, add `-WaitForCompletion`; the script stops the
+orchestrator ten simulation seconds before the end, verifies pending commands
+drain without additional timeouts, and then verifies SUMO reaches the configured
+end. The Compose stack remains available until `-Stop` is run.
 Each invocation stores startup metadata, smoke output, and bridge logs in its
 own `sim/output/mvp-startup/<run-id>/` directory. Docker runtime dependencies
 are pinned in `backend/requirements.lock`; container base images and Mosquitto
@@ -153,6 +153,9 @@ The SQLite message log is stored at `VYRO_SQLITE_DB_PATH`; Docker uses
 
 ## Dashboard
 
+See the [dashboard user guide](docs/user-guide.md) for dashboard pages,
+data-source limitations, and troubleshooting.
+
 ```bash
 cd dashboard
 npm ci
@@ -160,6 +163,10 @@ npm run dev
 npm run build
 npm test
 ```
+
+The dashboard is included in the Docker Compose stack at
+<http://127.0.0.1:5173>. For local dashboard development, use the separate Vite
+development server shown above.
 
 The map is centered on Yerevan and displays the selected pilot network exported
 to `dashboard/public/yerevan_network.geojson`, including its road geometry and

@@ -124,6 +124,14 @@ async def command_latency_metrics() -> dict[str, object]:
     return command_latency.snapshot()
 
 
+@app.get("/metrics/command-status")
+async def command_status_metrics() -> dict[str, int | bool]:
+    return {
+        **acknowledgement_bus.status_snapshot(),
+        "orchestrator_running": orchestrator.is_running(),
+    }
+
+
 @app.get("/metrics/ingestion")
 async def ingestion_metrics() -> dict[str, dict[str, int]]:
     return mqtt_message_handler.ingestion_snapshot()

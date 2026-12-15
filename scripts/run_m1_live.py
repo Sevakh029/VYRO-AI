@@ -37,6 +37,59 @@ def _read_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def _configured_demo_routes_path(seed: int) -> Path:
+    config_path = ROOT / "sim" / "demo_mvp.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    route_path = ROOT / str(config["routes_file"])
+    configured_seed = config["seed"]
+    if seed != configured_seed:
+        marker = f"seed{configured_seed}"
+        if marker not in route_path.name:
+            raise ValueError(
+                f"Configured routes_file must include {marker} to select seed {seed}"
+            )
+        route_path = route_path.with_name(
+            route_path.name.replace(marker, f"seed{seed}", 1)
+        )
+    return route_path
+
+
+def _ensure_demo_routes(seed: int, env: dict[str, str]) -> Path:
+    route_path = _configured_demo_routes_path(seed)
+    command = [
+        sys.executable,
+        str(ROOT / "sim" / "generate_demo_routes.py"),
+        "--config",
+        str(ROOT / "sim" / "demo_mvp.json"),
+        "--seed",
+        str(seed),
+    ]
+    result = subprocess.run(
+        command,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if result.returncode != 0:
+        output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+        raise RuntimeError(
+            f"Unable to generate normal seed {seed} demo routes"
+            + (f":\n{output}" if output else "")
+        )
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    if not route_path.is_file():
+        raise FileNotFoundError(
+            f"Route generator completed without creating configured route file: {route_path}"
+        )
+    return route_path
+
+
 def _wait_for_backend(deadline: float) -> None:
     while time.monotonic() < deadline:
         try:
@@ -1029,7 +1082,7 @@ def main() -> None:
         action="store_true",
         help="use running Compose Mosquitto/backend/dashboard services",
     )
-    parser.add_argument("--seed", type=int, default=100)
+    parser.add_argument("--seed", type=int, default=102)
     parser.add_argument("--policy", choices=("fixed", "vyro"), default="vyro")
     args = parser.parse_args()
     if args.live_seconds < 60 or not 10 <= args.broker_kill_after < args.live_seconds:
@@ -1258,31 +1311,18 @@ def main() -> None:
             )
         _wait_for_dashboard(time.monotonic() + 40)
 
-        routes = (
-            ROOT
-            / "sim"
-            / "output"
-            / "d07-normal-routes"
-            / f"normal_seed{args.seed}.rou.xml"
+        routes = _ensure_demo_routes(args.seed, env)
+        demo_config = json.loads(
+            (ROOT / "sim" / "demo_mvp.json").read_text(encoding="utf-8")
         )
-        if not routes.is_file():
-            routes = (
-                ROOT
-                / "sim"
-                / "output"
-                / f"d04_seed{args.seed}"
-                / f"normal_seed{args.seed}.rou.xml"
-            )
-        if not routes.is_file():
-            raise FileNotFoundError(
-                f"Generate normal seed {args.seed} routes before running this live harness"
-            )
         bridge_command = [
             sys.executable,
             "-u",
             str(ROOT / "sim" / "sumo_mqtt_bridge.py"),
-            str(ROOT / "sim" / "net" / "yerevan_v0.net.xml"),
+            str(ROOT / str(demo_config["network_file"])),
             str(routes),
+            "--signals",
+            str(ROOT / str(demo_config["signals_file"])),
             "--port",
             str(args.broker_port),
             "--step-length",

@@ -166,6 +166,13 @@ class CommandBus:
             )
         return published
 
+    def status_snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "pending_count": len(self.pending),
+                "fallback_count": self.fallback_count,
+            }
+
     def acknowledge(self, ack: ControllerAck) -> bool:
         if self.ack_logger is not None:
             try:

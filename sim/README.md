@@ -162,6 +162,31 @@ The additional file adds a `webster_0` static program for every signal. Select
 that program at runtime with TraCI's `trafficlight.setProgram(tls_id,
 "webster_0")`; the network's original program remains unchanged.
 
+## Runner quick start
+
+The complete script runner is documented in `scripts/README.md`. The frozen
+MVP demo is 600 seconds on the normal scenario with VYRO policy and seed 102:
+
+```powershell
+scripts\start_mvp.ps1
+```
+
+The demo reads `sim/demo_mvp.json`, generates
+`sim/output/mvp-normal-seed102.rou.xml`, starts Docker Compose, and launches
+the live SUMO bridge. Use the following for a direct headless matrix run:
+
+```powershell
+python sim\run_tuning_matrix.py `
+  --seeds 100 101 102 103 104 105 106 107 108 109 `
+  --scenarios normal `
+  --output results\tuning
+```
+
+Use `python sim\experiment_runner.py --help` for policy, seed, route-template,
+and output options for a single run or paired fixed/VYRO matrix.
+Heavy-demand support is deferred until after MVP acceptance as recorded in
+`docs/MVP_SCOPE_DECISION.md`; the normal matrix above is the MVP requirement.
+
 SUMO/TraCI APIs are inspected from the installed distribution before use. The
 `sim` Python extra includes sumolib, TraCI, and pyproj for geographic projection
 conversion.
@@ -231,7 +256,8 @@ Run a repeatable, synthetic normal-demand scenario with a chosen seed:
 python sim\run_demand_scenario.py --seed 23
 ```
 
-Run the heavy synthetic profile with:
+The heavy synthetic profile is deferred and is not part of MVP acceptance. For
+post-MVP diagnostic work only, it can currently be invoked with:
 
 ```powershell
 python sim\run_demand_scenario.py --seed 23 --scenario heavy

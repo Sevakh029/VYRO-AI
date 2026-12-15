@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import subprocess
 import time
@@ -9,6 +10,7 @@ from scripts.run_m1_live import (
     _acknowledged_signals,
     _broker_config_access_diagnostics,
     _broker_effective_uid,
+    _ensure_demo_routes,
     _healthy_interval_failures,
     _kill_compose_broker,
     _last_simulation_time,
@@ -19,6 +21,40 @@ from scripts.run_m1_live import (
     _wait_for_bridge_ready,
     _write_broker_config,
 )
+
+
+def test_live_harness_generates_configured_routes_when_checkout_has_none(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = json.loads(
+        (Path(__file__).resolve().parents[1] / "demo_mvp.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    monkeypatch.setattr("scripts.run_m1_live.ROOT", tmp_path)
+    config_path = tmp_path / "sim" / "demo_mvp.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    route_path = tmp_path / config["routes_file"]
+    calls: list[list[str]] = []
+
+    def fake_run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(command)
+        route_path.parent.mkdir(parents=True, exist_ok=True)
+        route_path.write_text("<routes/>", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "generated", "")
+
+    monkeypatch.setattr("scripts.run_m1_live.subprocess.run", fake_run)
+
+    generated = _ensure_demo_routes(102, {"SUMO_HOME": "fake-sumo"})
+
+    assert generated == route_path
+    assert generated.is_file()
+    assert calls[0][-2:] == ["--seed", "102"]
+    assert Path(calls[0][1]).name == "generate_demo_routes.py"
+    assert "generated" in capsys.readouterr().out
 
 
 def test_compose_broker_restoration_waits_for_healthy_services(monkeypatch) -> None:

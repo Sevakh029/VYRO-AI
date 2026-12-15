@@ -20,6 +20,20 @@ metrics, mismatched run metadata, and seeds outside `TUNING_SEEDS`. The current
 Yerevan network has only one legitimate green phase per signal, so the VYRO
 result does not demonstrate selection among competing green phases.
 
+## D08.02 MVP demo selection
+
+The 10-minute presentation demo uses the normal scenario, VYRO policy, and seed
+102, frozen in `sim/demo_mvp.json`. Seed 102 has the lowest VYRO waiting time
+and the lowest VYRO time loss in the completed five-seed normal matrix:
+
+| Seed | Fixed waiting | VYRO waiting | Fixed time loss | VYRO time loss |
+| ---: | ---: | ---: | ---: | ---: |
+| 102 | 6.3956 s | 4.8578 s | 23.7539 s | 19.7446 s |
+
+The demo duration is 600 simulation seconds. `scripts/start_mvp.ps1` generates
+the normal 2-second-period route set for seed 102 and starts the live bridge at
+real-time speed.
+
 ## Heavy scenario
 
 Heavy seeds 100-104 have no complete, retained comparison. The previous attempt

@@ -105,11 +105,16 @@ if (-not $env:MQTT_HOST) { $env:MQTT_HOST = "127.0.0.1" }
 if (-not $env:MQTT_PORT) { $env:MQTT_PORT = "1884" }
 $env:PYTHONPATH = "backend/src"
 
-$configPath = Join-Path $root "scripts\demo_config.json"
+$configPath = Join-Path $root "sim\demo_mvp.json"
 if (-not (Test-Path $configPath)) { throw "Approved demo config missing: $configPath" }
 $demo = Get-Content $configPath -Raw | ConvertFrom-Json
-if ($demo.scenario -ne "normal" -or $demo.seed -notin 100..109) {
-    throw "demo_config.json must specify the approved normal scenario and a tuning seed 100-109."
+if (
+    $demo.scenario -ne "normal" -or
+    $demo.policy -ne "vyro" -or
+    $demo.seed -ne 102 -or
+    $demo.duration_seconds -ne 600
+) {
+    throw "Approved MVP demo config must use normal/VYRO, seed 102, and 600 seconds."
 }
 $runInfo = [ordered]@{
     run_id = $runId
@@ -119,22 +124,22 @@ $runInfo = [ordered]@{
     scenario = $demo.scenario
     seed = $demo.seed
     policy = $demo.policy
-    configured_demo_duration_s = $demo.demo_duration_s
+    configured_demo_duration_s = $demo.duration_seconds
     result = "running"
 }
 $runInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
-$network = Join-Path $root $demo.network
-$routes = Join-Path $root "sim\output\mvp_startup_seed$($demo.seed).rou.xml"
+$network = Join-Path $root $demo.network_file
+$routes = Join-Path $root $demo.routes_file
+$signals = Join-Path $root $demo.signals_file
 New-Item -ItemType Directory -Force (Split-Path $routes) | Out-Null
 if (-not (Test-Path $network)) { throw "SUMO network missing: $network" }
-if (-not (Test-Path $routes)) {
-    $randomTrips = Join-Path $env:SUMO_HOME "tools\randomTrips.py"
-    if (-not (Test-Path $randomTrips)) { throw "SUMO randomTrips.py missing: $randomTrips" }
-    & python $randomTrips --net-file $network --route-file $routes --begin 0 --end $demo.demo_duration_s --period 2 --seed $demo.seed
-    if ($LASTEXITCODE -ne 0) { throw "randomTrips failed with exit code $LASTEXITCODE" }
-} else {
-    Write-StartupLog "Reusing demo routes: $routes"
+if (-not (Test-Path $signals)) { throw "SUMO signal config missing: $signals" }
+& python sim\generate_demo_routes.py --config $configPath
+if ($LASTEXITCODE -ne 0) {
+    throw "Canonical SUMO route generation failed with exit code $LASTEXITCODE."
 }
+if (-not (Test-Path $routes)) { throw "SUMO route generation did not create: $routes" }
+$runInfo.routes_file = $routes
 
 Write-StartupLog "Starting Docker Compose services"
 docker compose up -d --build
@@ -170,7 +175,47 @@ if ((Get-Date) -ge $deadline) {
 }
 
 Stop-ExistingBridge
-$bridgeArgs = @("`"$root\sim\sumo_mqtt_bridge.py`"", "`"$network`"", "`"$routes`"", "--host", $env:MQTT_HOST, "--port", $env:MQTT_PORT, "--end", $demo.demo_duration_s)
+$stopBeforeRun = @{
+    name = $demo.scenario
+    action = "stop"
+    policy = $demo.policy
+} | ConvertTo-Json -Compress
+$scenarioState = Invoke-RestMethod `
+    -Uri "http://127.0.0.1:8000/scenario" `
+    -Method Post `
+    -ContentType "application/json" `
+    -Body $stopBeforeRun `
+    -TimeoutSec 5
+if ($scenarioState.status -ne "stopped") {
+    throw "Backend orchestrator could not be stopped before the demo."
+}
+$commandStatusBeforeRun = Invoke-RestMethod `
+    -Uri "http://127.0.0.1:8000/metrics/command-status" `
+    -TimeoutSec 5
+if ($commandStatusBeforeRun.orchestrator_running -or $commandStatusBeforeRun.pending_count -ne 0) {
+    throw "Backend did not reach an idle command state before the demo."
+}
+$runInfo.fallback_count_before_simulation = [int]$commandStatusBeforeRun.fallback_count
+$runInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
+
+$tripInfo = Join-Path $root "sim\output\mvp-normal-seed$($demo.seed)-tripinfo.xml"
+$bridgeArgs = @(
+    "`"$root\sim\sumo_mqtt_bridge.py`"",
+    "`"$network`"",
+    "`"$routes`"",
+    "--signals",
+    "`"$signals`"",
+    "--host",
+    $env:MQTT_HOST,
+    "--port",
+    $env:MQTT_PORT,
+    "--end",
+    "$($demo.duration_seconds)",
+    "--realtime-delay",
+    "1",
+    "--tripinfo-output",
+    "`"$tripInfo`""
+)
 $bridgeProcess = Start-Process -FilePath "python" -ArgumentList $bridgeArgs -WorkingDirectory $root -RedirectStandardOutput $bridgeLog -RedirectStandardError $bridgeErrorLog -PassThru
 Set-Content -LiteralPath $pidFile -Value $bridgeProcess.Id
 Start-Sleep -Seconds 3
@@ -194,48 +239,134 @@ $runInfo.startup_duration_s = [math]::Round(((Get-Date) - $startupStartedAt).Tot
 $runInfo.dashboard_url = "http://127.0.0.1:5173"
 $runInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
 if ($WaitForCompletion) {
-    Write-StartupLog "Waiting for the configured SUMO simulation to finish"
-    $bridgeProcess.WaitForExit()
-    $bridgeProcess.Refresh()
-    if ($null -ne $bridgeProcess.ExitCode -and $bridgeProcess.ExitCode -ne 0) {
-        throw "SUMO bridge exited with code $($bridgeProcess.ExitCode). Log: $bridgeLog"
-    }
+    Write-StartupLog "Monitoring the bridge and draining pending commands before SUMO ends"
+    $drainAtSimulationTime = [double]$demo.duration_seconds - 10
+    $orchestratorStopRequested = $false
+    $lastSimulationTime = $null
+    $bridgeStream = $null
+    $bridgeReader = $null
+    try {
+        $bridgeStream = [System.IO.File]::Open(
+            $bridgeLog,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::ReadWrite
+        )
+        $bridgeReader = New-Object System.IO.StreamReader($bridgeStream)
+        while (-not $bridgeProcess.HasExited) {
+            $line = $bridgeReader.ReadLine()
+            if ($null -eq $line) {
+                Start-Sleep -Milliseconds 100
+                $bridgeProcess.Refresh()
+                continue
+            }
+            if ($line -match "bridge_tick.*sim_time=(\d+(?:\.\d+)?)") {
+                $lastSimulationTime = [double]$matches[1]
+            }
+            if (
+                -not $orchestratorStopRequested -and
+                $null -ne $lastSimulationTime -and
+                $lastSimulationTime -ge $drainAtSimulationTime
+            ) {
+                $stopScenario = @{
+                    name = $demo.scenario
+                    action = "stop"
+                    policy = $demo.policy
+                } | ConvertTo-Json -Compress
+                $scenarioState = Invoke-RestMethod `
+                    -Uri "http://127.0.0.1:8000/scenario" `
+                    -Method Post `
+                    -ContentType "application/json" `
+                    -Body $stopScenario `
+                    -TimeoutSec 5
+                if ($scenarioState.status -ne "stopped") {
+                    throw "Backend did not stop the orchestrator for command draining."
+                }
+                $orchestratorStopRequested = $true
+                $runInfo.orchestrator_stopped_at_simulation_s = $lastSimulationTime
+                $runInfo.orchestrator_stopped_at_utc = (Get-Date).ToUniversalTime().ToString("o")
 
-    $finalBridgeLines = Get-Content -LiteralPath $bridgeLog -Tail 100
-    $lastBridgeTick = $finalBridgeLines |
-        Where-Object { $_ -match "bridge_tick.*sim_time=" } |
-        Select-Object -Last 1
-    if (
-        -not $lastBridgeTick -or
-        $lastBridgeTick -notmatch "sim_time=$($demo.demo_duration_s)\.000" -or
-        $lastBridgeTick -notmatch "end_reached.*True"
-    ) {
-        throw "SUMO bridge exited without reaching the configured $($demo.demo_duration_s)-second end. Log: $bridgeLog"
-    }
-    if ($null -eq $bridgeProcess.ExitCode) {
-        Write-StartupLog "Bridge exit code is unavailable with redirected output; final simulation-end evidence was verified"
-    }
+                $drainDeadline = (Get-Date).AddSeconds(10)
+                do {
+                    $commandStatus = Invoke-RestMethod `
+                        -Uri "http://127.0.0.1:8000/metrics/command-status" `
+                        -TimeoutSec 5
+                    if ($commandStatus.pending_count -eq 0) { break }
+                    Start-Sleep -Milliseconds 200
+                } while ((Get-Date) -lt $drainDeadline)
+                if ($commandStatus.pending_count -ne 0) {
+                    throw "Pending commands did not drain before the simulator boundary."
+                }
+                if ($commandStatus.orchestrator_running) {
+                    throw "Backend orchestrator is still running after the stop request."
+                }
+                if (
+                    [int]$commandStatus.fallback_count -ne
+                    [int]$runInfo.fallback_count_before_simulation
+                ) {
+                    throw "Command timeouts occurred during the demo command drain."
+                }
+                $runInfo.pending_commands_after_drain = [int]$commandStatus.pending_count
+                $runInfo.fallback_count_after_drain = [int]$commandStatus.fallback_count
+                $runInfo | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
+                Write-StartupLog "Orchestrator stopped at SUMO time $lastSimulationTime; pending commands drained"
+            }
+        }
+        $bridgeProcess.WaitForExit()
+        $bridgeProcess.Refresh()
+        if ($null -ne $bridgeProcess.ExitCode -and $bridgeProcess.ExitCode -ne 0) {
+            throw "SUMO bridge exited with code $($bridgeProcess.ExitCode). Log: $bridgeLog"
+        }
+        if (-not $orchestratorStopRequested) {
+            throw "SUMO bridge ended before the command-drain point. Log: $bridgeLog"
+        }
+        if ($null -eq $bridgeProcess.ExitCode) {
+            Write-StartupLog "Bridge exit code is unavailable with redirected output; final simulation-end evidence will be verified"
+        }
 
-    $stopScenario = @{
-        name = $demo.scenario
-        action = "stop"
-        policy = $demo.policy
-    } | ConvertTo-Json -Compress
-    $scenarioState = Invoke-RestMethod `
-        -Uri "http://127.0.0.1:8000/scenario" `
-        -Method Post `
-        -ContentType "application/json" `
-        -Body $stopScenario `
-        -TimeoutSec 5
-    if ($scenarioState.status -ne "stopped") {
-        throw "Backend did not stop the orchestrator after SUMO completion. Inspect $startupLog and $bridgeLog"
-    }
+        $finalBridgeLines = Get-Content -LiteralPath $bridgeLog -Tail 100
+        $lastBridgeTick = $finalBridgeLines |
+            Where-Object { $_ -match "bridge_tick.*sim_time=" } |
+            Select-Object -Last 1
+        if (
+            -not $lastBridgeTick -or
+            $lastBridgeTick -notmatch "sim_time=$($demo.duration_seconds)\.000" -or
+            $lastBridgeTick -notmatch "end_reached.*True"
+        ) {
+            throw "SUMO bridge exited without reaching the configured $($demo.duration_seconds)-second end. Log: $bridgeLog"
+        }
+        $finalCommandStatus = Invoke-RestMethod `
+            -Uri "http://127.0.0.1:8000/metrics/command-status" `
+            -TimeoutSec 5
+        if (
+            $finalCommandStatus.pending_count -ne 0 -or
+            $finalCommandStatus.orchestrator_running -or
+            [int]$finalCommandStatus.fallback_count -ne
+            [int]$runInfo.fallback_count_before_simulation
+        ) {
+            throw "Final command status does not show a clean, timeout-free shutdown."
+        }
 
-    $runInfo.simulation_time_reached_s = [double]$demo.demo_duration_s
-    $runInfo.bridge_end_reached = $true
-    $runInfo.orchestrator_stopped_at_utc = (Get-Date).ToUniversalTime().ToString("o")
-    $runInfo.result = "full_simulation_and_smoke_passed"
-    $runInfo | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
-    Write-StartupLog "SUMO completed and the orchestrator was stopped cleanly"
+        $runInfo.simulation_time_reached_s = [double]$demo.duration_seconds
+        $runInfo.bridge_end_reached = $true
+        $runInfo.pending_commands_at_end = [int]$finalCommandStatus.pending_count
+        $runInfo.fallback_count_at_end = [int]$finalCommandStatus.fallback_count
+        if ($SkipSmoke) {
+            $runInfo.result = "full_simulation_passed_smoke_skipped"
+        } else {
+            $runInfo.result = "full_simulation_and_smoke_passed"
+        }
+        $runInfo | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
+        Write-StartupLog "SUMO completed with no pending commands or additional timeouts"
+    } catch {
+        $bridgeProcess.Refresh()
+        if (-not $bridgeProcess.HasExited) {
+            Stop-BridgeProcessTree -ProcessId $bridgeProcess.Id
+        }
+        throw
+    } finally {
+        if ($null -ne $bridgeReader) { $bridgeReader.Dispose() }
+        if ($null -ne $bridgeStream) { $bridgeStream.Dispose() }
+    }
 }
 Write-StartupLog "VYRO MVP dashboard: http://127.0.0.1:5173"

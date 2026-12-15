@@ -51,6 +51,26 @@ def test_command_bus_fallback_is_counted_when_ack_never_arrives() -> None:
     time.sleep(0.03)
 
     assert bus.fallback_count == 1
+    assert bus.status_snapshot() == {"pending_count": 0, "fallback_count": 1}
+    bus.close()
+
+
+def test_command_status_snapshot_tracks_pending_then_acknowledged_command() -> None:
+    bus = CommandBus(lambda command: None, timeout_s=0.1)
+    command = bus.publish("signal-1", 2, 15.0, "pressure")
+
+    assert bus.status_snapshot() == {"pending_count": 1, "fallback_count": 0}
+    ack = ControllerAck(
+        command_id=command.command_id,
+        signal_id=command.signal_id,
+        phase=command.phase,
+        hold_s=command.hold_s,
+        applied=True,
+        reason="applied",
+        ts_utc=datetime.now(UTC),
+    )
+    assert bus.acknowledge(ack)
+    assert bus.status_snapshot() == {"pending_count": 0, "fallback_count": 0}
     bus.close()
 
 
