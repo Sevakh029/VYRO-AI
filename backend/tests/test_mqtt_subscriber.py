@@ -20,6 +20,21 @@ def test_mqtt_message_reception_stores_payload() -> None:
     assert subscriber.get_latest("vyro/v1/vehicle/state") == b'{"vehicle_id":"vehicle-1"}'
 
 
+def test_mqtt_message_handler_receives_retained_delivery_flag() -> None:
+    retained_flags: list[bool] = []
+    subscriber = MQTTSubscriber(
+        on_message=lambda topic, payload, retained: (
+            retained_flags.append(retained) or None
+        )
+    )
+    message = make_message("vyro/v1/vehicle/state", b"payload")
+    message.retain = True
+
+    subscriber._on_mqtt_message(subscriber.client, None, message)
+
+    assert retained_flags == [True]
+
+
 def test_latest_message_per_topic_replaces_previous_value() -> None:
     store = LatestMessageStore()
     store.put("vyro/v1/vehicle/state", b"first")

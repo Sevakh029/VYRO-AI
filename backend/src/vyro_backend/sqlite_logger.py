@@ -19,13 +19,25 @@ logger = logging.getLogger(__name__)
 WRITE_BATCH_SIZE = 256
 
 
+@dataclass(frozen=True)
+class _MessageRecord:
+    topic: str
+    payload: bytes
+    received_at: datetime
+    schema_version: str | None
+    valid: bool
+    error: str | None
+
+
 @dataclass
 class _PendingWrite:
     topic: str
-    operation: Callable[[sqlite3.Connection], int]
+    operation: Callable[[sqlite3.Connection], int] | None
+    message_record: _MessageRecord | None
     future: Future[int]
     submitted_at: float
     queued: int
+    savepoint_required: bool
 
 
 class SQLiteMessageLogger:
@@ -84,7 +96,10 @@ class SQLiteMessageLogger:
     def _submit_persistence(
         self,
         topic: str,
-        operation: Callable[[sqlite3.Connection], int],
+        operation: Callable[[sqlite3.Connection], int] | None,
+        *,
+        message_record: _MessageRecord | None = None,
+        savepoint_required: bool = True,
     ) -> Future[int]:
         submitted_at = monotonic()
         future: Future[int] = Future()
@@ -106,9 +121,11 @@ class SQLiteMessageLogger:
                 _PendingWrite(
                     topic=topic,
                     operation=operation,
+                    message_record=message_record,
                     future=future,
                     submitted_at=submitted_at,
                     queued=queued,
+                    savepoint_required=savepoint_required,
                 )
             )
             if not self._write_batch_scheduled:
@@ -136,24 +153,53 @@ class SQLiteMessageLogger:
             started_at = monotonic()
             results: list[int | None] = [None] * len(batch)
             failures: list[Exception | None] = [None] * len(batch)
+            use_savepoints = any(item.savepoint_required for item in batch)
+            message_batch = all(item.message_record is not None for item in batch)
             try:
                 self.initialize()
                 with self._write_connection(None) as connection:
                     connection.execute("BEGIN")
-                    for index, item in enumerate(batch):
-                        savepoint = f"write_{index}"
-                        connection.execute(f"SAVEPOINT {savepoint}")
-                        try:
-                            results[index] = item.operation(connection)
-                        except Exception as exc:
-                            failures[index] = exc
-                            connection.execute(f"ROLLBACK TO {savepoint}")
-                        finally:
-                            connection.execute(f"RELEASE {savepoint}")
+                    if message_batch:
+                        self._write_message_batch(connection, batch, results)
+                    else:
+                        for index, item in enumerate(batch):
+                            savepoint = f"write_{index}"
+                            if use_savepoints:
+                                connection.execute(f"SAVEPOINT {savepoint}")
+                            try:
+                                if item.message_record is not None:
+                                    record = item.message_record
+                                    results[index] = self.log_message(
+                                        record.topic,
+                                        record.payload,
+                                        valid=record.valid,
+                                        error=record.error,
+                                        timestamp=record.received_at,
+                                        schema_version=record.schema_version,
+                                        connection=connection,
+                                    )
+                                elif item.operation is not None:
+                                    results[index] = item.operation(connection)
+                                else:
+                                    raise RuntimeError(
+                                        "SQLite write has no operation or message record"
+                                    )
+                            except Exception as exc:
+                                if not use_savepoints:
+                                    raise
+                                failures[index] = exc
+                                connection.execute(f"ROLLBACK TO {savepoint}")
+                            finally:
+                                if use_savepoints:
+                                    connection.execute(f"RELEASE {savepoint}")
             except Exception as exc:
-                for index, failure in enumerate(failures):
-                    if failure is None:
-                        failures[index] = exc
+                if use_savepoints:
+                    for index, failure in enumerate(failures):
+                        if failure is None:
+                            failures[index] = exc
+                else:
+                    results = [None] * len(batch)
+                    failures = [exc] * len(batch)
 
             finished_at = monotonic()
             batch_write_ms = (finished_at - started_at) * 1000
@@ -324,6 +370,77 @@ class SQLiteMessageLogger:
                 logger.exception("Unable to initialize SQLite message logger")
                 raise
 
+    def _message_record_values(
+        self,
+        record: _MessageRecord,
+    ) -> tuple[str, memoryview, str, str | None, int, str | None]:
+        if record.received_at.tzinfo is None or record.received_at.utcoffset() is None:
+            raise ValueError("received_at must be timezone-aware")
+        schema_version = (
+            record.schema_version
+            if record.schema_version is not None
+            else self._extract_schema_version(record.payload)
+        )
+        return (
+            record.topic,
+            sqlite3.Binary(record.payload),
+            record.received_at.astimezone(UTC).isoformat(),
+            schema_version,
+            int(record.valid),
+            record.error,
+        )
+
+    def _cleanup_message_retention(
+        self,
+        connection: sqlite3.Connection,
+        first_id: int,
+        last_id: int,
+    ) -> None:
+        retention_limit = max(1, self.retention_limit)
+        cleanup_interval = max(1, min(1000, retention_limit // 20))
+        cleanup_ids = [
+            row_id
+            for row_id in range(first_id, last_id + 1)
+            if row_id > retention_limit
+            and (row_id - retention_limit) % cleanup_interval == 0
+        ]
+        if not cleanup_ids:
+            return
+        connection.execute(
+            "DELETE FROM received_messages WHERE id <= ?",
+            (cleanup_ids[-1] - retention_limit,),
+        )
+        with self._queue_lock:
+            self._retention_cleanup_count += len(cleanup_ids)
+
+    def _write_message_batch(
+        self,
+        connection: sqlite3.Connection,
+        batch: list[_PendingWrite],
+        results: list[int | None],
+    ) -> None:
+        records = [item.message_record for item in batch]
+        if any(record is None for record in records):
+            raise RuntimeError("SQLite message batch contains a non-message write")
+        message_records = [record for record in records if record is not None]
+        values = [self._message_record_values(record) for record in message_records]
+        connection.executemany(
+            """
+            INSERT INTO received_messages
+                (topic, payload, received_at, schema_version, valid, error)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            values,
+        )
+        row = connection.execute("SELECT last_insert_rowid()").fetchone()
+        if row is None or row[0] is None:
+            raise RuntimeError("SQLite did not return an ID for the message batch")
+        last_id = int(row[0])
+        first_id = last_id - len(message_records) + 1
+        self._cleanup_message_retention(connection, first_id, last_id)
+        for index in range(len(batch)):
+            results[index] = first_id + index
+
     def log_message(
         self,
         topic: str,
@@ -332,14 +449,23 @@ class SQLiteMessageLogger:
         valid: bool = False,
         error: str | None = None,
         timestamp: datetime | None = None,
+        schema_version: str | None = None,
         connection: sqlite3.Connection | None = None,
     ) -> int:
         self.initialize()
         timestamp = timestamp or self._received_at()
         if timestamp.tzinfo is None or timestamp.utcoffset() is None:
             raise ValueError("received_at must be timezone-aware")
-        received_at = timestamp.astimezone(UTC).isoformat()
-        schema_version = self._extract_schema_version(payload)
+        values = self._message_record_values(
+            _MessageRecord(
+                topic=topic,
+                payload=payload,
+                received_at=timestamp,
+                schema_version=schema_version,
+                valid=valid,
+                error=error,
+            )
+        )
         try:
             with self._write_connection(connection) as connection:
                 cursor = connection.execute(
@@ -348,31 +474,15 @@ class SQLiteMessageLogger:
                         (topic, payload, received_at, schema_version, valid, error)
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        topic,
-                        sqlite3.Binary(payload),
-                        received_at,
-                        schema_version,
-                        int(valid),
-                        error,
-                    ),
+                    values,
                 )
                 if cursor.lastrowid is None:
                     raise RuntimeError("SQLite did not return an ID for the inserted message")
-                retention_limit = max(1, self.retention_limit)
-                cleanup_interval = max(1, min(1000, retention_limit // 20))
-                if (
-                    cursor.lastrowid > retention_limit
-                    and (cursor.lastrowid - retention_limit) % cleanup_interval == 0
-                ):
-                    connection.execute(
-                        """
-                        DELETE FROM received_messages
-                        WHERE id <= ?
-                        """,
-                        (cursor.lastrowid - retention_limit,),
-                    )
-                    self._retention_cleanup_count += 1
+                self._cleanup_message_retention(
+                    connection,
+                    cursor.lastrowid,
+                    cursor.lastrowid,
+                )
                 return cursor.lastrowid
         except sqlite3.Error as exc:
             self.last_error = str(exc)
@@ -617,20 +727,23 @@ class SQLiteMessageLogger:
         *,
         valid: bool = False,
         error: str | None = None,
+        schema_version: str | None = None,
     ) -> Future[int]:
         if self._closed:
             self._reopen()
         timestamp = self._received_at()
         return self._submit_persistence(
             topic,
-            lambda connection: self.log_message(
-                topic,
-                payload,
+            None,
+            message_record=_MessageRecord(
+                topic=topic,
+                payload=payload,
+                received_at=timestamp,
+                schema_version=schema_version,
                 valid=valid,
                 error=error,
-                timestamp=timestamp,
-                connection=connection,
             ),
+            savepoint_required=False,
         )
 
     def _reopen(self) -> None:

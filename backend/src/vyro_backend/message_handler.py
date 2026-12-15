@@ -22,6 +22,7 @@ from .websocket_manager import WebSocketManager
 
 logger = logging.getLogger(__name__)
 MAX_PAYLOAD_BYTES = 1_048_576
+MQTT_RATE_LIMIT_BURST_CAPACITY = 5000.0
 
 MESSAGE_SCHEMAS = {
     "vyro/v1/vehicle/state": VehicleState,
@@ -46,7 +47,9 @@ class MQTTMessageHandler:
         self.sqlite_logger = sqlite_logger
         self.traffic_state = traffic_state
         self.acknowledgement_handler = acknowledgement_handler
-        self.rate_limiter = RateLimiter()
+        self.rate_limiter = RateLimiter(
+            burst_capacity=MQTT_RATE_LIMIT_BURST_CAPACITY
+        )
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_lock = Lock()
         self._metrics_lock = Lock()
@@ -60,7 +63,12 @@ class MQTTMessageHandler:
         with self._loop_lock:
             self._loop = None
 
-    def __call__(self, topic: str, payload: bytes) -> bool | str:
+    def __call__(
+        self,
+        topic: str,
+        payload: bytes,
+        retained: bool = False,
+    ) -> bool | str:
         self._record_ingestion(topic, "received")
         if len(payload) > MAX_PAYLOAD_BYTES:
             logger.warning("Rejected oversized MQTT message for topic %s", topic)
@@ -105,13 +113,22 @@ class MQTTMessageHandler:
         if isinstance(message, VehicleState) and not validate_vehicle_state(message):
             if self.sqlite_logger is not None:
                 self.sqlite_logger.log_async(
-                    topic, payload, valid=False, error="vehicle state rejected"
+                    topic,
+                    payload,
+                    valid=False,
+                    error="vehicle state rejected",
+                    schema_version=message.schema_version,
                 )
             self._record_ingestion(topic, "rejected")
             logger.warning("Rejected off-network or impossible vehicle state")
             return False
         if self.sqlite_logger is not None:
-            self.sqlite_logger.log_async(topic, payload, valid=True)
+            self.sqlite_logger.log_async(
+                topic,
+                payload,
+                valid=True,
+                schema_version=message.schema_version,
+            )
         if (
             isinstance(message, ControllerAck)
             and self.acknowledgement_handler is not None
@@ -145,6 +162,8 @@ class MQTTMessageHandler:
                 and self.websocket_manager.has_connections
             ):
                 message_data = message.model_dump(mode="json", by_alias=True)
+                if retained:
+                    message_data["retained"] = True
                 loop.call_soon_threadsafe(
                     self._schedule_broadcast,
                     topic,

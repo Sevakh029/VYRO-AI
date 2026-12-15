@@ -90,7 +90,12 @@ def start_scenario(policy: str, scenario_name: str, timeout_s: float = 10.0) -> 
         raise RuntimeError(f"failed to activate {policy} scenario: {scenario}")
 
 
-def _fresh_timestamp(value: object, now: datetime, max_age_s: float) -> bool:
+def _fresh_timestamp(
+    value: object,
+    now: datetime,
+    max_age_s: float,
+    not_before: datetime | None = None,
+) -> bool:
     if not isinstance(value, str):
         return False
     try:
@@ -99,7 +104,13 @@ def _fresh_timestamp(value: object, now: datetime, max_age_s: float) -> bool:
         return False
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         return False
-    age = (now - timestamp.astimezone(UTC)).total_seconds()
+    timestamp = timestamp.astimezone(UTC)
+    if not_before is not None:
+        if not_before.tzinfo is None or not_before.utcoffset() is None:
+            return False
+        if timestamp < not_before.astimezone(UTC):
+            return False
+    age = (now - timestamp).total_seconds()
     return -FUTURE_CLOCK_TOLERANCE_S <= age <= max_age_s
 
 
@@ -112,19 +123,31 @@ def record_event(
     now: datetime | None = None,
     max_age_s: float = MAX_MESSAGE_AGE_S,
     retained: bool = False,
+    not_before: datetime | None = None,
 ) -> bool:
     """Keep only fresh, schema-valid MQTT/WebSocket events in the live window."""
-    if source not in {"mqtt", "websocket"} or retained:
+    if (
+        source not in {"mqtt", "websocket"}
+        or retained
+        or not isinstance(payload, dict)
+        or payload.get("retained") is True
+    ):
         return False
     if source == "websocket":
-        payload = {key: value for key, value in payload.items() if key != "topic"}
+        payload = {
+            key: value
+            for key, value in payload.items()
+            if key not in {"topic", "retained"}
+        }
     current_time = now or datetime.now(UTC)
     if topic == VEHICLE_TOPIC:
         try:
             message = VehicleState.model_validate(payload)
         except Exception:
             return False
-        if not _fresh_timestamp(message.timestamp.isoformat(), current_time, max_age_s):
+        if not _fresh_timestamp(
+            message.timestamp.isoformat(), current_time, max_age_s, not_before
+        ):
             return False
         vehicle_ids = evidence.setdefault(f"{source}_vehicle_ids", set())
         vehicle_ids.add(message.vehicle_id)
@@ -133,7 +156,9 @@ def record_event(
             message = IntersectionState.model_validate(payload)
         except Exception:
             return False
-        if not _fresh_timestamp(message.timestamp.isoformat(), current_time, max_age_s):
+        if not _fresh_timestamp(
+            message.timestamp.isoformat(), current_time, max_age_s, not_before
+        ):
             return False
         states = evidence.setdefault(f"{source}_states", {})
         states[message.intersection_id] = message.model_dump(mode="json", by_alias=True)
@@ -142,7 +167,9 @@ def record_event(
             message = SignalCommand.model_validate(payload)
         except Exception:
             return False
-        if not _fresh_timestamp(message.ts_utc.isoformat(), current_time, max_age_s):
+        if not _fresh_timestamp(
+            message.ts_utc.isoformat(), current_time, max_age_s, not_before
+        ):
             return False
         commands = evidence.setdefault(f"{source}_commands", {})
         commands[message.command_id] = message.model_dump(mode="json", by_alias=True)
@@ -151,7 +178,9 @@ def record_event(
             message = ControllerAck.model_validate(payload)
         except Exception:
             return False
-        if not _fresh_timestamp(message.ts_utc.isoformat(), current_time, max_age_s):
+        if not _fresh_timestamp(
+            message.ts_utc.isoformat(), current_time, max_age_s, not_before
+        ):
             return False
         acknowledgements = evidence.setdefault(f"{source}_acks", {})
         acknowledgements[message.command_id] = message.model_dump(
@@ -163,7 +192,9 @@ def record_event(
         if (
             not isinstance(signal_id, str)
             or not isinstance(payload.get("decisions"), list)
-            or not _fresh_timestamp(timestamp, current_time, max_age_s)
+            or not _fresh_timestamp(
+                timestamp, current_time, max_age_s, not_before
+            )
         ):
             return False
         decisions = evidence.setdefault("websocket_decisions", {})
@@ -265,6 +296,7 @@ def collect_live_evidence(
     evidence: dict[str, object] = {}
     evidence_lock = Lock()
     mqtt_ready = Event()
+    collection_started_at = datetime.now(UTC)
 
     ws = connect("ws://127.0.0.1:8000/ws", open_timeout=3, legacy=True)
     client = Client(
@@ -307,6 +339,7 @@ def collect_live_evidence(
                 topic,
                 payload,
                 retained=bool(getattr(message, "retain", False)),
+                not_before=collection_started_at,
             )
 
     client.on_connect = on_connect
@@ -323,10 +356,19 @@ def collect_live_evidence(
             try:
                 raw = ws.recv(timeout=min(1.0, max(0.1, deadline - time.monotonic())))
                 event = json.loads(raw)
-                topic = event.get("topic")
+                if isinstance(event, dict):
+                    topic = event.get("topic")
+                else:
+                    topic = None
                 if isinstance(topic, str):
                     with evidence_lock:
-                        record_event(evidence, "websocket", topic, event)
+                        record_event(
+                            evidence,
+                            "websocket",
+                            topic,
+                            event,
+                            not_before=collection_started_at,
+                        )
             except TimeoutError:
                 pass
             with evidence_lock:

@@ -182,6 +182,50 @@ def test_stale_retained_and_malformed_messages_are_not_recorded() -> None:
     assert evidence == {}
 
 
+def test_retained_websocket_messages_cannot_satisfy_live_coverage() -> None:
+    evidence: dict[str, object] = {}
+    retained_state = intersection("signal-a")
+    retained_state["retained"] = True
+
+    assert not smoke_mvp.record_event(
+        evidence,
+        "websocket",
+        smoke_mvp.INTERSECTION_TOPIC,
+        retained_state,
+        now=NOW,
+    )
+    assert evidence == {}
+
+
+def test_non_object_payloads_cannot_satisfy_live_coverage() -> None:
+    evidence: dict[str, object] = {}
+
+    assert not smoke_mvp.record_event(
+        evidence,
+        "websocket",
+        smoke_mvp.ACK_TOPIC,
+        [],
+        now=NOW,
+    )
+    assert evidence == {}
+
+
+def test_fresh_but_pre_window_messages_cannot_satisfy_live_coverage() -> None:
+    evidence: dict[str, object] = {}
+    old_state = intersection("signal-a")
+    old_state["ts_utc"] = timestamp(1)
+
+    assert not smoke_mvp.record_event(
+        evidence,
+        "mqtt",
+        smoke_mvp.INTERSECTION_TOPIC,
+        old_state,
+        now=NOW,
+        not_before=NOW,
+    )
+    assert evidence == {}
+
+
 def test_missing_decision_and_websocket_coverage_fail_independently() -> None:
     evidence = complete_evidence()
     evidence["websocket_decisions"].pop("signal-b")

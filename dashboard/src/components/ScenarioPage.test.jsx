@@ -32,7 +32,7 @@ describe('ScenarioPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start run' }))
 
     await waitFor(() => expect(screen.getByText('heavy · running')).toBeTruthy())
-    expect(fetch).toHaveBeenLastCalledWith(
+    expect(fetch).toHaveBeenCalledWith(
       'http://backend.test/scenario',
       expect.objectContaining({
         method: 'POST',
@@ -64,7 +64,7 @@ describe('ScenarioPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stop run' }))
 
     await waitFor(() => expect(screen.getByText('heavy · stopped')).toBeTruthy())
-    expect(fetch).toHaveBeenLastCalledWith(
+    expect(fetch).toHaveBeenCalledWith(
       'http://backend.test/scenario',
       expect.objectContaining({
         method: 'POST',

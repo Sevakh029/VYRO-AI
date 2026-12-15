@@ -106,6 +106,77 @@ def test_async_batch_keeps_other_writes_when_one_operation_fails(tmp_path) -> No
     ]
 
 
+def test_message_batch_failure_is_reported_without_committing_partial_rows(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    import vyro_backend.sqlite_logger as sqlite_logger_module
+
+    database = tmp_path / "message-batch-failure.db"
+    logger = SQLiteMessageLogger(database)
+    original_sleep = sqlite_logger_module.sleep
+    writer_started = Event()
+    release_writer = Event()
+    original_message_values = logger._message_record_values
+
+    def gate_writer(delay: float) -> None:
+        writer_started.set()
+        assert release_writer.wait(timeout=5)
+        original_sleep(delay)
+
+    def fail_one_message(record: sqlite_logger_module._MessageRecord):
+        if record.payload == b"fail":
+            raise ValueError("message write failed")
+        return original_message_values(record)
+
+    monkeypatch.setattr(sqlite_logger_module, "sleep", gate_writer)
+    monkeypatch.setattr(logger, "_message_record_values", fail_one_message)
+    first = logger.log_async("vyro/v1/vehicle/state", b"first")
+    assert writer_started.wait(timeout=5)
+    failed = logger.log_async("vyro/v1/vehicle/state", b"fail")
+    last = logger.log_async("vyro/v1/vehicle/state", b"last")
+    release_writer.set()
+
+    logger.flush(timeout=5)
+    for future in (first, failed, last):
+        with pytest.raises(ValueError, match="message write failed"):
+            future.result(timeout=5)
+
+    with sqlite3.connect(database) as connection:
+        count = connection.execute(
+            "SELECT COUNT(*) FROM received_messages"
+        ).fetchone()[0]
+    logger.close()
+    assert count == 0
+
+
+def test_async_message_uses_provided_schema_version_without_reparsing(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    logger = SQLiteMessageLogger(tmp_path / "schema-version.db")
+
+    def unexpected_parse(payload: bytes) -> str | None:
+        del payload
+        raise AssertionError("schema version should come from the validated model")
+
+    monkeypatch.setattr(logger, "_extract_schema_version", unexpected_parse)
+    future = logger.log_async(
+        "vyro/v1/vehicle/state",
+        b'{"schema_version":"0.2"}',
+        valid=True,
+        schema_version="0.2",
+    )
+    future.result(timeout=5)
+
+    with sqlite3.connect(tmp_path / "schema-version.db") as connection:
+        version = connection.execute(
+            "SELECT schema_version FROM received_messages"
+        ).fetchone()[0]
+    logger.close()
+    assert version == "0.2"
+
+
 def test_close_drains_queued_writes(tmp_path) -> None:
     database = tmp_path / "close-drain.db"
     logger = SQLiteMessageLogger(database)

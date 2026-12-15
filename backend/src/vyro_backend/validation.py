@@ -3,7 +3,6 @@ import math
 import os
 import threading
 import time
-from collections import deque
 from functools import lru_cache
 from pathlib import Path
 from typing import TypeAlias
@@ -136,20 +135,31 @@ def validate_vehicle_state(state: VehicleState) -> bool:
 
 
 class RateLimiter:
-    def __init__(self, max_messages_per_second: float = 1500.0) -> None:
+    def __init__(
+        self,
+        max_messages_per_second: float = 1500.0,
+        burst_capacity: float | None = None,
+    ) -> None:
         if max_messages_per_second <= 0:
             raise ValueError("max_messages_per_second must be positive")
+        if burst_capacity is not None and burst_capacity <= 0:
+            raise ValueError("burst_capacity must be positive")
         self.max_messages_per_second = max_messages_per_second
-        self._events: deque[float] = deque()
+        self._burst_capacity = burst_capacity or max_messages_per_second
+        self._tokens = self._burst_capacity
+        self._last_refill = time.monotonic()
         self._lock = threading.Lock()
 
     def allow(self) -> bool:
         now = time.monotonic()
-        window_start = now - 1.0
         with self._lock:
-            while self._events and self._events[0] <= window_start:
-                self._events.popleft()
-            if len(self._events) >= self.max_messages_per_second:
+            elapsed = max(0.0, now - self._last_refill)
+            self._tokens = min(
+                self._burst_capacity,
+                self._tokens + elapsed * self.max_messages_per_second,
+            )
+            self._last_refill = now
+            if self._tokens < 1:
                 return False
-            self._events.append(now)
+            self._tokens -= 1
             return True

@@ -3,6 +3,8 @@ import pytest
 from scripts.load_test_mqtt import (
     backend_acceptance_passed,
     backend_drain_completed,
+    command_completion_summary,
+    command_latency_delta,
     load_mqtt_credentials,
 )
 
@@ -29,6 +31,7 @@ def test_backend_drain_uses_actual_broker_delivery_count() -> None:
 def test_load_acceptance_rejects_submission_failures_and_validation_drops() -> None:
     complete = {
         "drain_completed": True,
+        "backend_accepted_rate_msg_s": 1500,
         "requested": 5,
         "queued": 5,
         "pubacks": 5,
@@ -45,6 +48,56 @@ def test_load_acceptance_rejects_submission_failures_and_validation_drops() -> N
     assert backend_acceptance_passed(**complete)
     assert not backend_acceptance_passed(**{**complete, "requested": 10})
     assert not backend_acceptance_passed(**{**complete, "backend_rejected": 1})
+    assert not backend_acceptance_passed(
+        **{**complete, "backend_accepted_rate_msg_s": 1499.99}
+    )
+
+
+def test_command_latency_delta_reports_only_new_histogram_samples() -> None:
+    before = {
+        "count": 5,
+        "mean_ms": 100.0,
+        "buckets": {"0-100ms": 2, "100-200ms": 3},
+    }
+    after = {
+        "count": 8,
+        "mean_ms": 125.0,
+        "buckets": {"0-100ms": 3, "100-200ms": 4, "200-300ms": 1},
+    }
+
+    assert command_latency_delta(before, after) == {
+        "count": 3,
+        "mean_ms": pytest.approx(500 / 3),
+        "buckets": {"0-100ms": 1, "100-200ms": 1, "200-300ms": 1},
+    }
+
+
+def test_command_latency_delta_rejects_counter_reset() -> None:
+    with pytest.raises(RuntimeError, match="counter decreased"):
+        command_latency_delta(
+            {"count": 2, "mean_ms": 100, "buckets": {"0-100ms": 2}},
+            {"count": 1, "mean_ms": 100, "buckets": {"0-100ms": 1}},
+        )
+
+
+def test_command_completion_summary_distinguishes_applied_and_rejected_acks() -> None:
+    summary = command_completion_summary(
+        {
+            "published_commands": 10,
+            "received_acks": 9,
+            "statuses": {
+                "applied": 7,
+                "delayed_applied": 1,
+                "rejected": 1,
+                "timeout": 1,
+            },
+        }
+    )
+
+    assert summary["applied_acknowledgements"] == 8
+    assert summary["rejected_acknowledgements"] == 1
+    assert summary["timeouts"] == 1
+    assert summary["applied_ack_completion_rate"] == 0.8
 
 
 def test_load_mqtt_credentials_reads_project_env_without_overriding_environment(

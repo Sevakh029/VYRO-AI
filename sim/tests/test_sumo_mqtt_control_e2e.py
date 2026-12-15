@@ -45,7 +45,13 @@ def test_live_sumo_mqtt_command_ack_round_trip(tmp_path: Path) -> None:
 
     ack_handler: AcknowledgementHandler | None = None
 
-    def receive_ack(topic: str, payload: bytes) -> bool:
+    def receive_ack(
+        topic: str,
+        payload: bytes,
+        retained: bool = False,
+    ) -> bool:
+        if retained:
+            return False
         if ack_handler is None:
             return False
         return ack_handler.receive(topic, payload)

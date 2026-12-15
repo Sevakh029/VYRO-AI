@@ -2,6 +2,7 @@ import logging
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from typing import Protocol
 
@@ -48,6 +49,7 @@ class CommandBus:
         command_logger: Callable[[SignalCommand], object] | None = None,
         ack_logger: Callable[[ControllerAck], object] | None = None,
         status_callback: Callable[[dict[str, object]], object] | None = None,
+        latency_observer: Callable[[float], None] | None = None,
     ) -> None:
         if timeout_s <= 0:
             raise ValueError("timeout_s must be positive")
@@ -58,12 +60,13 @@ class CommandBus:
         self._lock = threading.Lock()
         self._timers: dict[str, threading.Timer] = {}
         self.fallback_count = 0
-        self.latency_samples_s: list[float] = []
+        self.latency_samples_s: deque[float] = deque(maxlen=10_000)
         self._published_at: dict[str, float] = {}
         self.statuses: dict[str, dict[str, object]] = {}
         self.command_logger = command_logger
         self.ack_logger = ack_logger
         self.status_callback = status_callback
+        self.latency_observer = latency_observer
         self._seen_ack_ids: set[str] = set()
 
     def _publish_status(self, status: dict[str, object]) -> None:
@@ -173,7 +176,21 @@ class CommandBus:
                 "fallback_count": self.fallback_count,
             }
 
+    def _record_applied_latency(
+        self,
+        published_at: float | None,
+        acknowledged_at: float,
+    ) -> None:
+        if published_at is None:
+            return
+        latency_s = max(0.0, acknowledged_at - published_at)
+        with self._lock:
+            self.latency_samples_s.append(latency_s)
+        if self.latency_observer is not None:
+            self.latency_observer(latency_s)
+
     def acknowledge(self, ack: ControllerAck) -> bool:
+        acknowledged_at = time.monotonic()
         if self.ack_logger is not None:
             try:
                 self.ack_logger(ack)
@@ -198,8 +215,6 @@ class CommandBus:
         if timer is not None:
             timer.cancel()
         published_at = self._published_at.pop(ack.command_id, None)
-        if published_at is not None:
-            self.latency_samples_s.append(time.monotonic() - published_at)
         if command is None:
             prior_status = self.statuses.get(ack.command_id)
             if prior_status is not None and prior_status.get("status") == "timeout":
@@ -212,6 +227,8 @@ class CommandBus:
                 }
                 self.statuses[ack.command_id] = delayed_status
                 logger.info("Received delayed acknowledgment %s", ack.command_id)
+                if ack.applied:
+                    self._record_applied_latency(published_at, acknowledged_at)
                 self._publish_status(delayed_status)
                 return ack.applied
             self.statuses[ack.command_id] = {
@@ -263,6 +280,8 @@ class CommandBus:
         terminal_status = self.statuses[ack.command_id]
         terminal_status.setdefault("command_id", ack.command_id)
         terminal_status.setdefault("signal_id", ack.signal_id)
+        if ack.applied:
+            self._record_applied_latency(published_at, acknowledged_at)
         self._publish_status(terminal_status)
         return ack.applied
 

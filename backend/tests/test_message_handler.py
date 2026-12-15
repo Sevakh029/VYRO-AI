@@ -211,3 +211,29 @@ def test_vehicle_broadcast_is_scheduled_only_when_websocket_clients_are_connecte
     assert callback == handler._schedule_broadcast
     assert args[0] == topic
     assert args[1]["vehicle_id"] == "vehicle-1"
+
+
+def test_retained_mqtt_message_is_marked_in_websocket_event() -> None:
+    class RunningLoop:
+        scheduled: list[tuple[object, tuple[object, ...]]]
+
+        def __init__(self) -> None:
+            self.scheduled = []
+
+        def is_running(self) -> bool:
+            return True
+
+        def call_soon_threadsafe(self, callback: object, *args: object) -> None:
+            self.scheduled.append((callback, args))
+
+    manager = WebSocketManager()
+    manager._connections.add(AsyncMock())
+    handler = MQTTMessageHandler(manager)
+    loop = RunningLoop()
+    handler.activate(loop)  # type: ignore[arg-type]
+    payload = json.dumps(VALID_MESSAGES[0][1]).encode()
+
+    assert handler("vyro/v1/vehicle/state", payload, retained=True) == "vehicle-1"
+
+    _callback, args = loop.scheduled[0]
+    assert args[1]["retained"] is True

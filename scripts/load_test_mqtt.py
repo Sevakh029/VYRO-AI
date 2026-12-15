@@ -21,6 +21,8 @@ from paho.mqtt.client import CallbackAPIVersion, Client
 ROOT = Path(__file__).resolve().parents[1]
 TOPIC = "vyro/v1/vehicle/state"
 VEHICLES_PER_LOAD_RUN = 200
+PUBLISHER_MAX_INFLIGHT_MESSAGES = 1024
+MIN_BACKEND_INGRESS_RATE_MSG_S = 1500.0
 
 
 def utc_now() -> str:
@@ -96,22 +98,34 @@ print(json.dumps({{'persisted': row[0], 'accepted': row[1], 'rejected': row[2]}}
     return _docker_python(script)
 
 
-def sqlite_command_counts(since: str) -> dict[str, Any]:
+def sqlite_command_counts(since: str, until: str | None = None) -> dict[str, Any]:
+    time_filter = ">=?"
+    parameters: tuple[str, ...] = (since,)
+    if until is not None:
+        time_filter += " AND {column}<?"
+        parameters = (since, until)
+    published_filter = (
+        f"published_at {time_filter.format(column='published_at')}"
+    )
+    acknowledgement_filter = (
+        f"received_at {time_filter.format(column='received_at')}"
+    )
+    status_filter = f"timestamp {time_filter.format(column='timestamp')}"
     script = f"""
 import json, sqlite3
 c=sqlite3.connect('/app/data/vyro_messages.db')
 published=c.execute(
-'select count(*) from published_commands where published_at>=?',
-('{since}',)
+'select count(*) from published_commands where {published_filter}',
+{parameters!r}
 ).fetchone()[0]
 acks=c.execute(
-'select count(*) from received_acknowledgments where received_at>=?',
-('{since}',)
+'select count(*) from received_acknowledgments where {acknowledgement_filter}',
+{parameters!r}
 ).fetchone()[0]
 statuses=c.execute(
 'select status,count(*) from acknowledgement_statuses '
-'where timestamp>=? group by status',
-('{since}',)
+'where {status_filter} group by status',
+{parameters!r}
 ).fetchall()
 print(json.dumps({{'published_commands': published,
 'received_acks': acks, 'statuses': dict(statuses)}}))
@@ -164,6 +178,7 @@ def backend_drain_completed(
 def backend_acceptance_passed(
     *,
     drain_completed: bool,
+    backend_accepted_rate_msg_s: float,
     requested: int,
     queued: int,
     pubacks: int,
@@ -178,6 +193,7 @@ def backend_acceptance_passed(
 ) -> bool:
     return (
         drain_completed
+        and backend_accepted_rate_msg_s >= MIN_BACKEND_INGRESS_RATE_MSG_S
         and queued == requested
         and pubacks == queued
         and broker_delivered == pubacks
@@ -189,6 +205,54 @@ def backend_acceptance_passed(
         and sqlite_rejected == 0
         and publish_failures == 0
     )
+
+
+def command_latency_delta(
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> dict[str, Any]:
+    before_count = int(before.get("count", 0))
+    after_count = int(after.get("count", 0))
+    count = after_count - before_count
+    before_buckets = before.get("buckets", {})
+    after_buckets = after.get("buckets", {})
+    if count < 0:
+        raise RuntimeError("command-latency counter decreased during the load run")
+    bucket_counts = {
+        key: int(after_buckets.get(key, 0)) - int(before_buckets.get(key, 0))
+        for key in set(before_buckets) | set(after_buckets)
+    }
+    if any(value < 0 for value in bucket_counts.values()):
+        raise RuntimeError("command-latency histogram bucket decreased during the load run")
+    bucket_counts = {key: value for key, value in bucket_counts.items() if value}
+    before_total = float(before.get("mean_ms", 0.0)) * before_count
+    after_total = float(after.get("mean_ms", 0.0)) * after_count
+    return {
+        "count": count,
+        "mean_ms": (after_total - before_total) / count if count else 0.0,
+        "buckets": dict(sorted(bucket_counts.items())),
+    }
+
+
+def command_completion_summary(counts: dict[str, Any]) -> dict[str, Any]:
+    published = int(counts.get("published_commands", 0))
+    received_acks = int(counts.get("received_acks", 0))
+    statuses = counts.get("statuses", {})
+    applied = int(statuses.get("applied", 0)) + int(
+        statuses.get("delayed_applied", 0)
+    )
+    rejected = int(statuses.get("rejected", 0)) + int(
+        statuses.get("delayed_rejected", 0)
+    )
+    return {
+        "published_commands": published,
+        "received_acknowledgements": received_acks,
+        "applied_acknowledgements": applied,
+        "rejected_acknowledgements": rejected,
+        "timeouts": int(statuses.get("timeout", 0)),
+        "applied_ack_completion_rate": applied / published if published else None,
+        "statuses": statuses,
+    }
 
 
 def main() -> int:
@@ -232,6 +296,7 @@ def main() -> int:
         clean_session=True,
     )
     publisher.max_queued_messages_set(5000)
+    publisher.max_inflight_messages_set(PUBLISHER_MAX_INFLIGHT_MESSAGES)
     if username:
         subscriber.username_pw_set(username, password)
         publisher.username_pw_set(username, password)
@@ -373,9 +438,14 @@ def main() -> int:
 
     elapsed = time.monotonic() - start
     window_ended = time.monotonic()
+    window_ended_at = utc_now()
     ingestion_at_window_end = get_json(
         "http://127.0.0.1:8000/metrics/ingestion"
     ).get(TOPIC, {})
+    command_latency_at_window_end = get_json(
+        "http://127.0.0.1:8000/metrics/command-latency"
+    )
+    commands_at_window_end = sqlite_command_counts(started_at, window_ended_at)
     with counts_lock:
         broker_delivered_at_window_end = broker_delivered
         puback_count_at_window_end = pubacks
@@ -447,6 +517,10 @@ def main() -> int:
         queue_depth=int(persistence_after.get("queue_depth", -1)),
         stable_empty_queue_samples=stable_empty_queue_samples,
     )
+    backend_accepted_during_measurement = int(
+        ingestion_at_window_end.get("accepted", 0)
+    ) - int(before_ingestion.get("accepted", 0))
+    backend_accepted_rate = backend_accepted_during_measurement / elapsed
     drain_error = None
     if not backend_drain_ok:
         drain_error = (
@@ -460,6 +534,7 @@ def main() -> int:
         )
     backend_acceptance = backend_acceptance_passed(
         drain_completed=backend_drain_ok,
+        backend_accepted_rate_msg_s=backend_accepted_rate,
         requested=requested,
         queued=queued_for_publish,
         pubacks=puback_count,
@@ -550,6 +625,14 @@ def main() -> int:
             ingestion_at_window_end.get("accepted", 0)
         )
         - int(before_ingestion.get("accepted", 0)),
+        "backend_accepted_rate_during_measurement_msg_s": round(
+            backend_accepted_rate,
+            3,
+        ),
+        "backend_accepted_rate_target_msg_s": MIN_BACKEND_INGRESS_RATE_MSG_S,
+        "backend_accepted_rate_target_met": (
+            backend_accepted_rate >= MIN_BACKEND_INGRESS_RATE_MSG_S
+        ),
         "backend_rejected_during_measurement": int(
             ingestion_at_window_end.get("rejected", 0)
         )
@@ -591,8 +674,15 @@ def main() -> int:
         "sqlite_write_metrics": persistence_after,
         "sqlite_write_metrics_before": before_persistence,
         "command_latency_before": before_command_latency,
+        "command_latency_during_measurement": command_latency_delta(
+            before_command_latency,
+            command_latency_at_window_end,
+        ),
         "command_latency_after": command_latency_after,
         "command_counts_before": commands_before,
+        "command_counts_during_measurement": command_completion_summary(
+            commands_at_window_end
+        ),
         "command_counts_after": commands_after,
         "resource_samples": resource_samples,
         "resources_after": after_resources,

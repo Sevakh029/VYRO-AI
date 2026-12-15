@@ -105,6 +105,54 @@ def test_successful_and_rejected_acknowledgements_are_recorded() -> None:
     bus.close()
 
 
+def test_latency_observer_records_only_matching_applied_acknowledgements() -> None:
+    latencies: list[float] = []
+    bus = CommandBus(
+        lambda command: None,
+        latency_observer=latencies.append,
+    )
+    rejected_command = bus.publish("signal-1", 2, 15.0, "pressure")
+    rejected = ControllerAck(
+        command_id=rejected_command.command_id,
+        signal_id=rejected_command.signal_id,
+        phase=rejected_command.phase,
+        hold_s=rejected_command.hold_s,
+        applied=False,
+        reason="rejected",
+        ts_utc=datetime.now(UTC),
+    )
+    assert not bus.acknowledge(rejected)
+
+    mismatched_command = bus.publish("signal-2", 1, 10.0, "pressure")
+    mismatched = ControllerAck(
+        command_id=mismatched_command.command_id,
+        signal_id="other-signal",
+        phase=mismatched_command.phase,
+        hold_s=mismatched_command.hold_s,
+        applied=True,
+        reason="mismatch",
+        ts_utc=datetime.now(UTC),
+    )
+    assert not bus.acknowledge(mismatched)
+    assert latencies == []
+
+    applied_command = bus.publish("signal-3", 0, 5.0, "pressure")
+    applied = ControllerAck(
+        command_id=applied_command.command_id,
+        signal_id=applied_command.signal_id,
+        phase=applied_command.phase,
+        hold_s=applied_command.hold_s,
+        applied=True,
+        reason="applied",
+        ts_utc=datetime.now(UTC),
+    )
+    assert bus.acknowledge(applied)
+    assert len(latencies) == 1
+    assert latencies[0] >= 0
+    assert list(bus.latency_samples_s) == latencies
+    bus.close()
+
+
 def test_command_lifecycle_publishes_pending_and_terminal_status_events() -> None:
     statuses = []
     bus = CommandBus(lambda command: None, status_callback=statuses.append)

@@ -44,7 +44,7 @@ class MQTTSubscriber:
         host: str = "127.0.0.1",
         port: int = 1883,
         topic: str = "vyro/v1/#",
-        on_message: Callable[[str, bytes], bool | str | None] | None = None,
+        on_message: Callable[[str, bytes, bool], bool | str | None] | None = None,
         username: str | None = None,
         password: str | None = None,
     ) -> None:
@@ -116,7 +116,11 @@ class MQTTSubscriber:
             handler_started = monotonic()
             logger.debug("mqtt_subscriber handler_started topic=%s", topic)
             try:
-                disposition = self._on_message(topic, payload)
+                disposition = self._on_message(
+                    topic,
+                    payload,
+                    bool(getattr(message, "retain", False)),
+                )
             finally:
                 logger.debug(
                     "mqtt_subscriber handler_finished topic=%s elapsed_ms=%.3f",

@@ -33,6 +33,7 @@ acknowledgement_bus = CommandBus(
     timeout_s=float(os.getenv("VYRO_COMMAND_ACK_TIMEOUT_S", "2")),
     command_logger=sqlite_message_logger.log_command_async,
     ack_logger=sqlite_message_logger.log_acknowledgement_async,
+    latency_observer=command_latency.record_seconds,
 )
 mqtt_message_handler = MQTTMessageHandler(
     websocket_manager,

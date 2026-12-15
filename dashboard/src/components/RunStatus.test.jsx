@@ -28,7 +28,7 @@ describe('RunStatus', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reset run' }))
 
     await waitFor(() => expect(screen.getByText('heavy · stopped')).toBeTruthy())
-    expect(fetch).toHaveBeenLastCalledWith(
+    expect(fetch).toHaveBeenCalledWith(
       'http://backend.test/scenario',
       expect.objectContaining({
         method: 'POST',

@@ -34,6 +34,22 @@ def test_rate_limiter_rejects_load_above_limit() -> None:
     assert not limiter.allow()
 
 
+def test_rate_limiter_refills_after_delivery_burst(monkeypatch) -> None:
+    now = 0.0
+    monkeypatch.setattr("vyro_backend.validation.time.monotonic", lambda: now)
+    limiter = RateLimiter(max_messages_per_second=2, burst_capacity=4)
+
+    assert limiter.allow()
+    assert limiter.allow()
+    assert limiter.allow()
+    assert limiter.allow()
+    assert not limiter.allow()
+
+    now = 0.5
+    assert limiter.allow()
+    assert not limiter.allow()
+
+
 def test_vehicle_validation_rejects_realistic_speed_limit_breach() -> None:
     timestamp = datetime(2026, 11, 23, tzinfo=UTC)
     too_fast = VehicleState.model_construct(
