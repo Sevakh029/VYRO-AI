@@ -1,4 +1,4 @@
-function CongestionAlerts({ alerts = [], status, useMockAlerts = false }) {
+function CongestionAlerts({ alerts = [], status, useMockAlerts = false, available = true }) {
   const visibleAlerts = useMockAlerts
     ? alerts
     : alerts.filter((alert) => alert.source !== 'mock')
@@ -16,7 +16,7 @@ function CongestionAlerts({ alerts = [], status, useMockAlerts = false }) {
     <section className="card congestion-alerts" aria-labelledby="congestion-alerts-heading">
       <div className="panel-heading">
         <h2 id="congestion-alerts-heading">Congestion alerts</h2>
-        <p>WebSocket feed contract pending · TODO(D08.08)</p>
+        <p>Approach speed relative to the network speed limit</p>
       </div>
       {useMockAlerts && (
         <p className="data-source congestion-demo">
@@ -33,7 +33,8 @@ function CongestionAlerts({ alerts = [], status, useMockAlerts = false }) {
       {reconnecting && (
         <p className="panel-state" role="status">Alert feed reconnecting.</p>
       )}
-      {alertCount === 0 && !loading && !connectionError && !reconnecting && (
+      {!available && status === 'open' && <p className="panel-state">Waiting for fresh speed observations.</p>}
+      {available && alertCount === 0 && !loading && !connectionError && !reconnecting && (
         <p className="panel-state">No active congestion alerts.</p>
       )}
       {alertCount > 0 && (

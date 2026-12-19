@@ -1,8 +1,14 @@
+> Historical tuning record. Use the current verified results/mvp archive
+> and approved demo configuration for the presentation.
+
 # D07.01 Normal tuning comparison
 
 ## Evidence
 
-Source run: `results/tuning/comparison.csv`, generated from per-run `metrics.csv`
+The historical five-seed table uses sample standard deviations. These rows
+also match the 100–104 subset of `results/mvp/matrix.csv`.
+
+Historical source run in `results/tuning/comparison.csv`, generated from per-run `metrics.csv`
 and `run.json` for seeds 100-104.
 
 The reproducible normal matrix contains five fixed and five VYRO runs. Each run
@@ -23,12 +29,14 @@ result does not demonstrate selection among competing green phases.
 ## D08.02 MVP demo selection
 
 The 10-minute presentation demo uses the normal scenario, VYRO policy, and seed
-102, frozen in `sim/demo_mvp.json`. Seed 102 has the lowest VYRO waiting time
-and the lowest VYRO time loss in the completed five-seed normal matrix:
+102, frozen in `sim/demo_mvp.json`. For the first five pairs, VYRO waiting
+is lowest on 102 and time loss is lowest on 103. The row below uses all
+450 arrivals from the full run in `results/mvp/matrix.csv`. Compare the
+600-second demonstration only with its matching observation window.
 
 | Seed | Fixed waiting | VYRO waiting | Fixed time loss | VYRO time loss |
 | ---: | ---: | ---: | ---: | ---: |
-| 102 | 6.3956 s | 4.8578 s | 23.7539 s | 19.7446 s |
+| 102 | 6.3956 s | 5.7111 s | 23.7539 s | 21.3721 s |
 
 The demo duration is 600 simulation seconds. `scripts/start_mvp.ps1` generates
 the normal 2-second-period route set for seed 102 and starts the live bridge at
@@ -50,7 +58,7 @@ valid green phase per signal also leaves no phase-selection weight to tune.
 
 ## D07.05 tuning changes
 
-No tuning change was applied: the available complete normal matrix has no
+No tuning change was applied in this stage. The five-seed normal matrix has no
 per-seed losses, while heavy evidence is incomplete. This avoids speculative
 weight changes. Any later tuning must use `TUNING_SEEDS` only and retain the
 minimum-green, clearance, and ground-truth import guard.
@@ -74,14 +82,15 @@ CSV and D07.01 run evidence are local under the gitignored `results/` directory.
 
 The expanded final matrix used all tuning seeds 100-109, with ten fixed and ten
 VYRO normal runs. Every run completed with 450 arrivals, zero teleports, and
-zero collisions. Its source comparison is
-`results/tuning-d08-final/comparison.csv`; per-run completion evidence is in
-the corresponding `run.json` files.
+zero collisions. The table uses population standard deviations over the
+ten tuning seeds, consistent with `results/mvp/aggregate.csv` and the
+MVP dashboard. The earlier table used sample deviations. Check both
+tables and seed 102 with `python -m sim.verify_mvp results/mvp --check-docs`.
 
 | Policy | Waiting mean ± std (s) | Time loss mean ± std (s) |
 | --- | ---: | ---: |
-| Fixed | 8.7944 ± 2.0985 | 25.6939 ± 2.9973 |
-| VYRO | 7.5800 ± 2.1947 | 23.1628 ± 2.7915 |
+| Fixed | 8.7944 ± 1.9908 | 25.6939 ± 2.8435 |
+| VYRO | 7.5800 ± 2.0820 | 23.1628 ± 2.6482 |
 
 The expanded losses are seed 106 (waiting +5.251 s, time loss +5.686 s) and
 seed 108 (waiting +0.720 s, time loss +0.178 s). A candidate maximum-green

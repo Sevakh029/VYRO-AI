@@ -1,8 +1,8 @@
-function NetworkActivity({ online, offline, alertCount, onSimulateAlert, intersections }) {
+function NetworkActivity({ online, offline, alertCount, intersections }) {
   const rows = [
-    { id: 'online', label: 'Online vehicles', value: online },
-    { id: 'offline', label: 'Offline vehicles', value: offline },
-    { id: 'alerts', label: 'Active alerts', value: alertCount },
+    { id: 'online', label: 'Recent vehicles', value: online },
+    { id: 'offline', label: 'Stale vehicles', value: offline },
+    { id: 'alerts', label: 'Congested approaches', value: alertCount },
   ]
 
   return (
@@ -22,16 +22,13 @@ function NetworkActivity({ online, offline, alertCount, onSimulateAlert, interse
       {intersections.length > 0 && (
         <ul className="activity-list">
           {intersections.map((intersection) => (
-            <li key={intersection.intersection_id} className="activity-row">
-              <span>{intersection.intersection_id}</span>
-              <strong>Phase {intersection.phase_id}</strong>
+            <li key={(intersection.signal_id ?? intersection.intersection_id)} className="activity-row">
+              <span>{(intersection.signal_id ?? intersection.intersection_id)}</span>
+              <strong>{intersection.stale ? 'Stale' : 'Phase ' + (intersection.phase ?? intersection.phase_id)}</strong>
             </li>
           ))}
         </ul>
       )}
-      <button type="button" className="alert-button" onClick={onSimulateAlert}>
-        Simulate new alert
-      </button>
     </section>
   )
 }

@@ -20,6 +20,7 @@ from typing import Any
 import paho.mqtt.client as mqtt
 from paho.mqtt.client import CallbackAPIVersion, Client
 
+STACK_NAME = os.getenv("VYRO_QA_PROJECT") or "vyro"
 ROOT = Path(__file__).resolve().parents[1]
 TOPIC = "vyro/v1/vehicle/state"
 VEHICLES_PER_LOAD_RUN = 200
@@ -35,10 +36,15 @@ def paced_batches(
     duration_s: float,
     start: float,
     *,
-    clock: Callable[[], float] = time.monotonic,
+    clock: Callable[[], float] = time.perf_counter,
     sleep: Callable[[float], None] = time.sleep,
+    timing: list[tuple[float, float]] | None = None,
 ) -> Iterator[tuple[int, bool]]:
-    """Schedule bounded 20 ms batches without catching up missed slots."""
+    """Use the same high-resolution clock as start and the measurement window.
+
+    Python 3.11 on Windows can quantize monotonic() to 15.625 ms, nearly
+    an entire slot. Keep dropping expired slots without catch-up bursts.
+    """
     period = 0.02
     scheduled = 0
     target = math.floor(rate * duration_s + 1e-9)
@@ -53,8 +59,24 @@ def paced_batches(
         if budget <= 0:
             continue
 
-        sleep(max(0.0, due - clock()))
-        yield budget, clock() < start + offset
+        before = clock()
+        sleep(max(0.0, due - before))
+        woke = clock()
+        if timing is not None:
+            timing.append((max(0, before - due), max(0, woke - max(before, due))))
+        yield budget, woke < start + offset
+
+
+def timing_stats(samples: list[float]) -> dict:
+    if not samples:
+        return {"count": 0}
+    values = sorted(samples)
+    return {
+        "count": len(values),
+        "p95_ms": round(values[math.ceil(len(values) * 0.95) - 1] * 1000, 3),
+        "max_ms": round(values[-1] * 1000, 3),
+        "at_least_20ms": sum(v >= 0.02 for v in samples),
+    }
 
 
 def utc_now() -> str:
@@ -62,6 +84,8 @@ def utc_now() -> str:
 
 
 def get_json(url: str) -> dict[str, Any]:
+    if STACK_NAME != "vyro":
+        url = url.replace("127.0.0.1:8000/", "127.0.0.1:28880/")
     with urllib.request.urlopen(url, timeout=3) as response:
         return json.loads(response.read())
 
@@ -93,7 +117,7 @@ def _docker_python(script: str) -> dict[str, Any]:
             [
                 "docker",
                 "exec",
-                "vyro-backend",
+                f"{STACK_NAME}-backend",
                 "python",
                 "-c",
                 f"import base64;exec(base64.b64decode('{encoded}'))",
@@ -180,8 +204,8 @@ def docker_resources() -> dict[str, Any]:
                 "--no-stream",
                 "--format",
                 "{{.Name}},{{.CPUPerc}},{{.MemUsage}}",
-                "vyro-backend",
-                "vyro-mosquitto",
+                f"{STACK_NAME}-backend",
+                f"{STACK_NAME}-mosquitto",
             ],
             capture_output=True,
             text=True,
@@ -204,8 +228,8 @@ def docker_container_states() -> dict[str, Any]:
                 "--format",
                 "{{.Name}}|{{.State.Status}}|{{.RestartCount}}|"
                 "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
-                "vyro-backend",
-                "vyro-mosquitto",
+                f"{STACK_NAME}-backend",
+                f"{STACK_NAME}-mosquitto",
             ],
             capture_output=True,
             text=True,
@@ -344,6 +368,24 @@ def command_completion_summary(counts: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def load_templates(run_id: str) -> list[tuple[bytes, bytes]]:
+    """Serialize invariant fields once, keeping per-publication UTC and wire bytes."""
+    parts = []
+    for index in range(VEHICLES_PER_LOAD_RUN):
+        payload = {
+            "vehicle_id": f"{run_id}-{index:03d}",
+            "latitude": 40.205,
+            "longitude": 44.492,
+            "speed_mps": 5.0,
+            "heading_deg": 0.0,
+            "timestamp": "",
+            "schema_version": "0.2",
+        }
+        prefix, suffix = json.dumps(payload).encode("ascii").rsplit(b'"timestamp": ""', 1)
+        parts.append((prefix + b'"timestamp": "', b'"' + suffix))
+    return parts
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--duration-s", type=float, default=60.0)
@@ -367,6 +409,8 @@ def main() -> int:
 
     username, password = load_mqtt_credentials()
     run_id = f"load-{uuid.uuid4().hex}"
+    templates = load_templates(run_id)
+    run_prefix = run_id.encode("ascii") + b"-"
     connected = threading.Event()
     publisher_connected = threading.Event()
     connection_errors: list[str] = []
@@ -467,8 +511,8 @@ def main() -> int:
                 if BROKER_DROP_METRIC in broker_system_metrics:
                     broker_metrics_ready.set()
             return
-        if run_id.encode("ascii") + b"-" in raw_payload:
-            received_at = time.monotonic()
+        if run_prefix in raw_payload:
+            received_at = time.perf_counter()
             with counts_lock:
                 broker_delivered += 1
                 if window_start <= received_at < window_deadline:
@@ -484,7 +528,7 @@ def main() -> int:
         nonlocal pubacks, window_pubacks
         del client, userdata, mid, properties
         if not getattr(reason_code, "is_failure", False):
-            acknowledged_at = time.monotonic()
+            acknowledged_at = time.perf_counter()
             with counts_lock:
                 pubacks += 1
                 if window_start <= acknowledged_at < window_deadline:
@@ -526,13 +570,14 @@ def main() -> int:
     queued_for_publish = 0
     publish_failures = 0
     scheduled_messages = 0
+    skipped = {"expired_batch": 0, "window_ended": 0, "inflight_limit": 0}
 
     def resource_monitor() -> None:
         nonlocal max_queue_depth_during_window
         while not monitoring_stop.wait(5.0):
             try:
                 sample = {
-                    "elapsed_s": round(time.monotonic() - start, 3),
+                    "elapsed_s": round(time.perf_counter() - start, 3),
                     "ingestion": get_json(
                         "http://127.0.0.1:8000/metrics/ingestion"
                     ).get(TOPIC, {}),
@@ -560,7 +605,7 @@ def main() -> int:
     )
 
     started_at = utc_now()
-    start = time.monotonic()
+    start = time.perf_counter()
     deadline = start + args.duration_s
 
     with counts_lock:
@@ -569,14 +614,19 @@ def main() -> int:
 
     monitor.start()
 
-    for budget, available in paced_batches(args.rate, args.duration_s, start):
+    timing = []
+    batch_seconds = []
+    for budget, available in paced_batches(args.rate, args.duration_s, start, timing=timing):
         scheduled_messages += budget
 
         if not available:
+            skipped["expired_batch"] += budget
             continue
 
-        for _ in range(budget):
-            if time.monotonic() >= deadline:
+        batch_start = time.perf_counter()
+        for index in range(budget):
+            if time.perf_counter() >= deadline:
+                skipped["window_ended"] += budget - index
                 break
 
             with counts_lock:
@@ -587,26 +637,20 @@ def main() -> int:
             )
 
             if inflight >= PUBLISHER_MAX_INFLIGHT_MESSAGES:
+                skipped["inflight_limit"] += 1
                 continue
 
-            payload = {
-                "vehicle_id": f"{run_id}-{requested % VEHICLES_PER_LOAD_RUN:03d}",
-                "latitude": 40.205,
-                "longitude": 44.492,
-                "speed_mps": 5.0,
-                "heading_deg": 0.0,
-                "timestamp": utc_now(),
-                "schema_version": "0.2",
-            }
-            result = publisher.publish(TOPIC, json.dumps(payload), qos=1)
+            prefix, suffix = templates[requested % VEHICLES_PER_LOAD_RUN]
+            result = publisher.publish(TOPIC, prefix + utc_now().encode("ascii") + suffix, qos=1)
             requested += 1
 
             if result.rc == mqtt.MQTT_ERR_SUCCESS:
                 queued_for_publish += 1
             else:
                 publish_failures += 1
+        batch_seconds.append(time.perf_counter() - batch_start)
 
-    time.sleep(max(0.0, deadline - time.monotonic()))
+    time.sleep(max(0.0, deadline - time.perf_counter()))
     monitoring_stop.set()
 
     window_ended = deadline
@@ -618,7 +662,7 @@ def main() -> int:
     ).get(TOPIC, {})
 
     # Include HTTP sampling time in the denominator.
-    elapsed = time.monotonic() - start
+    elapsed = time.perf_counter() - start
 
     with counts_lock:
         broker_delivered_at_window_end = window_delivered
@@ -636,21 +680,21 @@ def main() -> int:
     if monitor.is_alive():
         monitor_errors.append("Resource monitor shutdown timeout")
 
-    publish_deadline = time.monotonic() + 30
-    while time.monotonic() < publish_deadline:
+    publish_deadline = time.perf_counter() + 30
+    while time.perf_counter() < publish_deadline:
         with counts_lock:
             if pubacks >= queued_for_publish:
                 break
         time.sleep(0.05)
 
-    drain_started = time.monotonic()
+    drain_started = time.perf_counter()
     drain_deadline = drain_started + args.drain_timeout_s
     ingestion_after = ingestion_at_window_end
     persistence_after = get_json("http://127.0.0.1:8000/metrics/persistence")
     stable_empty_queue_samples = 0
     with counts_lock:
         expected_backend_messages = pubacks
-    while time.monotonic() < drain_deadline:
+    while time.perf_counter() < drain_deadline:
         ingestion_after = get_json(
             "http://127.0.0.1:8000/metrics/ingestion"
         ).get(TOPIC, {})
@@ -749,7 +793,7 @@ def main() -> int:
         publish_failures=publish_failures,
         all_rejections_rate_limited=all_rejections_rate_limited,
     )
-    backend_completion_time_s = round(time.monotonic() - window_ended, 3)
+    backend_completion_time_s = round(time.perf_counter() - window_ended, 3)
 
     recovery_id = f"recovery-{uuid.uuid4().hex}"
     recovery_payloads = []
@@ -764,9 +808,9 @@ def main() -> int:
             "schema_version": "0.2",
         }
         recovery_payloads.append(publisher.publish(TOPIC, json.dumps(payload), qos=1))
-    recovery_deadline = time.monotonic() + 30
+    recovery_deadline = time.perf_counter() + 30
     recovery_db: dict[str, int] = {}
-    while time.monotonic() < recovery_deadline:
+    while time.perf_counter() < recovery_deadline:
         recovery_db = sqlite_run_counts(recovery_id)
         if recovery_db["accepted"] >= 10:
             break
@@ -804,6 +848,7 @@ def main() -> int:
         "run_id": run_id,
         "started_at_utc": started_at,
         "measurement_duration_s": round(elapsed, 3),
+        "clock": vars(time.get_clock_info("perf_counter")),
         "requested_rate_msg_s": args.rate,
         "publisher_requested_messages": requested,
         "publisher_queued_messages": queued_for_publish,
@@ -811,7 +856,15 @@ def main() -> int:
         "publisher_max_inflight_limit": PUBLISHER_MAX_INFLIGHT_MESSAGES,
         "publisher_submit_attempts": requested,
         "publisher_scheduled_messages": scheduled_messages,
+        "publisher_transport": "paho",
+        "pacing": {
+            "late_before_sleep": timing_stats([x for x, _ in timing]),
+            "sleep_overshoot": timing_stats([y for _, y in timing]),
+            "publish_batch": timing_stats(batch_seconds),
+        },
         "publisher_skipped_messages": scheduled_messages - requested,
+        "publisher_skipped_by_reason": skipped,
+        "measurement_duration_precise_s": elapsed,
         "publisher_window_duration_s": args.duration_s,
         "backend_sample_delay_s": round(elapsed - args.duration_s, 3),
         "monitoring_errors": monitor_errors,

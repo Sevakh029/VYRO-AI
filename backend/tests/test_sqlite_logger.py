@@ -690,3 +690,44 @@ def test_timeout_status_is_persisted_with_command_id(tmp_path) -> None:
 
     logger.close()
     assert row == ("command-timeout", "timeout", "acknowledgment timeout")
+
+
+def test_batch_worker_reuses_connection_and_recovers_after_rollback(tmp_path, monkeypatch):
+    database = tmp_path / "transactions.db"
+    writer = SQLiteMessageLogger(database)
+    writer.initialize()
+    original = sqlite3.connect
+    opened = []
+
+    def connect(*args, **kwargs):
+        opened.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    for item in (b"one", b"two"):
+        writer.enqueue_message("topic", item, valid=True)
+        writer.flush(timeout=5)
+    assert len(opened) == 1
+    with original(database) as reader:
+        assert reader.execute("select count(*) from received_messages").fetchone() == (2,)
+    reader.close()
+    operation = writer._write_message_batch
+
+    def fail_after_insert(*args):
+        operation(*args)
+        raise sqlite3.OperationalError("abort batch")
+
+    monkeypatch.setattr(writer, "_write_message_batch", fail_after_insert)
+    writer.enqueue_message("topic", b"discard", valid=True)
+    writer.flush(timeout=5)
+    assert writer.metrics_snapshot()["write_failures"] == 1
+    monkeypatch.setattr(writer, "_write_message_batch", operation)
+    writer.enqueue_message("topic", b"three", valid=True)
+    writer.close()
+    assert len(opened) == 2
+    assert writer._batch_connection is None
+    with original(database) as reader:
+        assert reader.execute(
+            "select payload from received_messages order by id"
+        ).fetchall() == [(b"one",), (b"two",), (b"three",)]
+    reader.close()

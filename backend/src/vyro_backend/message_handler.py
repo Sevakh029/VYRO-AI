@@ -161,7 +161,11 @@ class MQTTMessageHandler:
                 and loop.is_running()
                 and self.websocket_manager.has_connections
             ):
-                message_data = message.model_dump(mode="json", by_alias=True)
+                message_data = message.model_dump(
+                    mode="json",
+                    by_alias=True,
+                    exclude_none=isinstance(message, (MetricsSnapshot, IntersectionState)),
+                )
                 if retained:
                     message_data["retained"] = True
                 loop.call_soon_threadsafe(

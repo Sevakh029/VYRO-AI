@@ -172,7 +172,7 @@ scripts\start_mvp.ps1
 ```
 
 The demo reads `sim/demo_mvp.json`, generates
-`sim/output/mvp-normal-seed102.rou.xml`, starts Docker Compose, and launches
+`sim/output/mvp-startup/<run-id>/mvp-normal-seed102.rou.xml`, starts Docker Compose, and launches
 the live SUMO bridge. Use the following for a direct headless matrix run:
 
 ```powershell

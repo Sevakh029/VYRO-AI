@@ -4,9 +4,9 @@ from pathlib import Path
 from sim.export_signals import export_signals
 
 
-def test_export_signals_from_canonical_network() -> None:
+def test_export_signals_from_canonical_network(tmp_path: Path) -> None:
     network_file = Path("sim/net/yerevan_v0.net.xml")
-    output_file = Path("sim/signals.json")
+    output_file = tmp_path / "signals.json"
 
     result = export_signals(network_file, output_file)
 
@@ -25,3 +25,4 @@ def test_export_signals_from_canonical_network() -> None:
 
     persisted = json.loads(output_file.read_text(encoding="utf-8"))
     assert persisted == result
+    assert persisted == json.loads(Path("sim/signals.json").read_text(encoding="utf-8"))

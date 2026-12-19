@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CircleMarker, GeoJSON, MapContainer, Popup, TileLayer } from 'react-leaflet'
+import VehiclePopup from './VehiclePopup'
 import { SignalMarker } from './SignalMarker'
 import { getSignalId } from './signalId'
 import { generateMockIntersectionStates } from '../mockSignals'
@@ -48,12 +49,15 @@ function isSignalFeature(feature) {
 
 function MapArea({
   vehicles = [],
+  advisories = {},
   intersectionsById = {},
   useMockSignals = false,
   onMockMessage,
   vehicleItems = [],
 }) {
   const [network, setNetwork] = useState(null)
+  const [networkError, setNetworkError] = useState(false)
+  const staleVehicles = new Set(vehicleItems.filter((v) => v.stale).map((v) => v.value.vehicle_id))
   const now = useSyncExternalStore(
     subscribeToClock,
     getClockSnapshot,
@@ -74,9 +78,12 @@ function MapArea({
         return response.json()
       })
       .then((data) => {
+        if (!Array.isArray(data?.features) || !data.features.length) {
+          throw new Error('Missing map features')
+        }
         if (active) setNetwork(data)
       })
-      .catch((error) => console.error('Unable to load network GeoJSON', error))
+      .catch(() => { if (active) setNetworkError(true) })
 
     return () => {
       active = false
@@ -122,7 +129,9 @@ function MapArea({
     <section className="card map-card" aria-labelledby="map-heading">
       <div className="panel-heading">
         <h2 id="map-heading">Network map</h2>
-        <p>Live vehicle positions within the selected Yerevan network.</p>
+        <p>Live vehicle positions in Yerevan. Select a ring for signal timing or a dot for vehicle details.</p>
+        {networkError && <p role="alert">Road and signal geometry unavailable. Reload the map.</p>}
+        {!network && !networkError && <p role="status">Loading road and signal geometry…</p>}
       </div>
       <div className="map">
         <MapContainer center={CENTER} zoom={14} scrollWheelZoom aria-label="Yerevan network map">
@@ -151,12 +160,19 @@ function MapArea({
               center={[vehicle.latitude, vehicle.longitude]}
               radius={6}
               pathOptions={{
-                color: vehicle.speed_mps > 0 ? '#3ecfb8' : '#f0b429',
+                className: 'vehicle-position',
+                color: staleVehicles.has(vehicle.vehicle_id)
+                  ? '#9299a3' : vehicle.speed_mps > 0 ? '#3ecfb8' : '#f0b429',
                 fillOpacity: 0.95,
               }}
             >
               <Popup>
-                {vehicle.vehicle_id}: {(vehicle.speed_mps * 3.6).toFixed(1)} km/h
+                {staleVehicles.has(vehicle.vehicle_id) && <span>Last known position · Stale</span>}
+                <VehiclePopup
+                  vehicle={vehicle}
+                  advisoryItem={advisories[vehicle.vehicle_id]}
+                  now={now}
+                />
               </Popup>
             </CircleMarker>
           ))}

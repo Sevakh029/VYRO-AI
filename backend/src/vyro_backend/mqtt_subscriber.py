@@ -1,5 +1,6 @@
 import argparse
 import logging
+from collections import OrderedDict
 from collections.abc import Callable
 from threading import Lock
 from time import monotonic
@@ -13,16 +14,25 @@ logger = logging.getLogger(__name__)
 
 
 class LatestMessageStore:
-    def __init__(self) -> None:
+    def __init__(self, *, max_entities: int = 10000) -> None:
+        if max_entities <= 0:
+            raise ValueError("max_entities must be positive")
+        self._max_entities = max_entities
         self._messages: dict[str, bytes] = {}
-        self._messages_by_entity: dict[str, dict[str, bytes]] = {}
+        self._messages_by_entity: dict[str, OrderedDict[str, bytes]] = {}
         self._lock = Lock()
 
     def put(self, topic: str, payload: bytes, entity_id: str | None = None) -> None:
         with self._lock:
             self._messages[topic] = payload
             if entity_id is not None:
-                self._messages_by_entity.setdefault(topic, {})[entity_id] = payload
+                entities = self._messages_by_entity.get(topic)
+                if entities is None:
+                    entities = self._messages_by_entity[topic] = OrderedDict()
+                entities[entity_id] = payload
+                entities.move_to_end(entity_id)
+                if len(entities) > self._max_entities:
+                    entities.popitem(last=False)
 
     def get(self, topic: str) -> bytes | None:
         with self._lock:
@@ -54,10 +64,13 @@ class MQTTSubscriber:
         self.store = LatestMessageStore()
         self._on_message = on_message
         self.connected = False
+        self.ready = False
+        self._subscription_mid: int | None = None
         self.client = mqtt.Client(CallbackAPIVersion.VERSION2)
         if username is not None:
             self.client.username_pw_set(username, password)
         self.client.on_connect = self._on_connect
+        self.client.on_subscribe = self._on_subscribe
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_mqtt_message
         self.client.reconnect_delay_set(min_delay=1, max_delay=30)
@@ -71,14 +84,29 @@ class MQTTSubscriber:
         properties: Properties | None,
     ) -> None:
         del userdata, flags, properties
+        self.ready = False
+        self._subscription_mid = None
         if reason_code.is_failure:
             self.connected = False
             logger.error("MQTT connection failed: %s", reason_code)
             return
         self.connected = True
-        result, _ = client.subscribe(self.topic, qos=1)
+        result, mid = client.subscribe(self.topic, qos=1)
         if result != mqtt.MQTT_ERR_SUCCESS:
             logger.error("MQTT subscription failed for %s", self.topic)
+        else:
+            self._subscription_mid = mid
+
+    def _on_subscribe(
+        self, client: mqtt.Client, userdata: object, mid: int,
+        reason_codes: list[ReasonCode], properties: Properties | None,
+    ) -> None:
+        if not self.connected or mid != self._subscription_mid:
+            return
+        self._subscription_mid = None
+        self.ready = bool(reason_codes) and all(not code.is_failure for code in reason_codes)
+        if not self.ready:
+            logger.error("Broker refused the subscription for %s", self.topic)
 
     def _on_disconnect(
         self,
@@ -89,6 +117,8 @@ class MQTTSubscriber:
         properties: Properties | None,
     ) -> None:
         del client, userdata, disconnect_flags, properties
+        self.ready = False
+        self._subscription_mid = None
         self.connected = False
         if reason_code.is_failure:
             logger.warning("MQTT disconnected unexpectedly: %s; reconnecting", reason_code)
@@ -104,12 +134,9 @@ class MQTTSubscriber:
         del client, userdata
         started = monotonic()
         payload = bytes(message.payload)
-        raw_topic = getattr(message, "_topic", message.topic)
-        topic = (
-            raw_topic.decode("utf-8")
-            if isinstance(raw_topic, bytes)
-            else str(raw_topic)
-        )
+        topic = message.topic
+        if isinstance(topic, bytes):
+            topic = topic.decode("utf-8")
         accepted = True
         entity_id = None
         if self._on_message is not None:

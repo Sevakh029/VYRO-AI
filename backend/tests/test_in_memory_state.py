@@ -47,3 +47,20 @@ def test_in_memory_state_keeps_latest_entities_and_scenario() -> None:
         "status": "running",
         "policy": "fixed",
     }
+
+
+def test_late_vehicle_cannot_roll_back_position_or_refresh_eviction_order() -> None:
+    state = InMemoryTrafficState()
+    vehicle = VehicleState(
+        vehicle_id="a", latitude=40.2, longitude=44.49, speed_mps=9,
+        timestamp=datetime(2026, 12, 2, tzinfo=UTC),
+    )
+    state.receive_vehicle(vehicle)
+    state.receive_vehicle(vehicle.model_copy(update={
+        "timestamp": datetime(2026, 12, 1, tzinfo=UTC), "speed_mps": 0,
+    }))
+    assert state.snapshot()["vehicles"]["a"]["speed_mps"] == 9
+    state = InMemoryTrafficState(max_vehicles=2)
+    for key in ("a", "b", "a", "c"):
+        state.receive_vehicle(vehicle.model_copy(update={"vehicle_id": key}))
+    assert set(state.snapshot()["vehicles"]) == {"b", "c"}

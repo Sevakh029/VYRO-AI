@@ -1,38 +1,36 @@
 # VYRO Architecture
 
-## Component diagram
+## Live path
 
 ```mermaid
-flowchart LR
-    SUMO[SUMO network and vehicles] -->|TraCI| BRIDGE[Simulation Bridge]
-    BRIDGE -->|publish| MQTT[Mosquitto MQTT broker]
-    MQTT -->|vehicle/intersection state| CENTRAL
-
-    subgraph CENTRAL["Central Service"]
-        API[FastAPI]
-        EST[Estimator<br/>planned]
-        DET[Detector<br/>planned]
-        CTRL[Controller library]
-        SAFE[Safety layer]
-        API --> EST
-        EST --> DET
-        DET --> CTRL
-        CTRL --> SAFE
-    end
-
-    MQTT <-->|commands and acknowledgements| CENTRAL
-    CENTRAL --> VEH[Vehicle Agents]
-    CENTRAL --> WS[WebSocket]
-    WS --> DASH[React dashboard]
-    CENTRAL --> SQL[(SQLite logging)]
-
-    SUMO -.->|headless mode| CTRL
+flowchart TD
+    S["SUMO via TraCI"] <--> B["Bridge and congestion advisories"]
+    B <-->|"States, commands, acknowledgements"| M["Authenticated Mosquitto"]
+    M <--> A["FastAPI and subscriber"]
+    A <-->|"Observations and decisions"| C["Estimator, controller and safety checks"]
+    A --> L[("SQLite")]
+    A <-->|"HTTP and WebSocket"| D["Dashboard via nginx or Vite"]
 ```
 
-In headless mode, SUMO or a test runner calls the pure `vyro_controller`
-library directly; it does not use MQTT or simulator ground truth. The
-architecture diagram is the target integration: some components are not yet
-implemented in the running system.
+The bridge calculates approach speeds and publishes a vehicle advisory on entry
+to an observed congestion episode. The subscriber advertises readiness after
+a successful matching SUBACK. MQTT credentials stay in the services. Vite
+and nginx forward the dashboard's same-origin /api and /ws requests.
+The API and dashboard are local demonstration services without user logins.
+Keep all published ports restricted to loopback.
+
+The orchestrator waits for a new observation from each configured signal.
+On timeout it processes only the fresh subset. Delayed intersection and
+vehicle samples cannot replace newer snapshots. It uses simulated lane counts
+and the pure controller. Near-stop-line probes have estimator unit coverage.
+The live bridge does not publish map-matched distances to stop lines.
+
+The bridge validates a command before changing TraCI state. A broker
+interruption may strand in-flight commands. Compare the backend timeout
+counter to the bridge reversion count separately. When telemetry stops, the
+controller waits for new samples. Restart the bridge to resume simulation.
+After a backend restart the policy defaults to stopped and fixed. Recheck
+health and the live seed before starting VYRO again.
 
 ## Components
 
@@ -41,14 +39,14 @@ implemented in the running system.
 | SUMO network and synthetic routes | P1 | XML / SUMO | simulated |
 | TraCI integration | P1 | Python | implemented |
 | Simulation bridge | P1 | Python | publishes vehicle/intersection state and rolling metrics; validates commands, applies them through TraCI, acknowledges them, and falls back to fixed time |
-| Mosquitto MQTT broker | P1/P2 | Mosquitto config | implemented |
+| Mosquitto MQTT broker | P3 | Mosquitto config | implemented |
 | FastAPI, MQTT ingestion, state, WebSocket | P2/P3 | Python | implemented |
 | Estimator | P2 | Python | v0 implemented for counts and map-matched probe observations |
 | Detector and detector-count ingestion | P2/P3 | Pydantic / Python | simulated |
 | Controller library: Webster baseline | P2 | Python | implemented |
 | Controller phase selection | P2 | Python | pressure policy, starvation tracking, and configurable maximum-green cap implemented |
 | Safety validation and preemption coordination | P2/P3 | Python | phase/minimum-green/transition validation implemented; preemption simulated |
-| Vehicle agents and synthetic advisories | P3 | Python | simulated |
+| Congestion advisory agent | P3 | Python | runs in the simulation bridge |
 | SQLite message logging | P3 | Python / SQLite | implemented |
 | React dashboard and network map | P4 | JavaScript / TypeScript / React | implemented |
 
@@ -95,7 +93,7 @@ persists each event to its SQLite decision log.
 
 ## December 4 M1 integration
 
-The M1 live path is: SUMO and the P1 bridge publish `VehicleState`,
+SUMO and the P1 bridge publish `VehicleState`,
 `IntersectionState`, and `MetricsSnapshot`; FastAPI/P3 ingests and logs
 messages and WebSocket state; P2 estimates queues and decides phases; P3
 publishes a batch of `SignalCommand` messages; P1 validates each phase,

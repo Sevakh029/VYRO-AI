@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -34,18 +35,10 @@ def test_docker_compose_config_when_docker_is_available() -> None:
     if docker is None:
         return
 
-    env_file = ROOT / ".env"
-    if not env_file.exists():
-        env_file.write_text(
-            "MQTT_USERNAME=vyro_test\n"
-            "MQTT_PASSWORD=vyro-test-password\n"
-            "VYRO_SQLITE_DB_PATH=data/vyro_messages.db\n",
-            encoding="utf-8",
-        )
-
     result = subprocess.run(
         [docker, "compose", "-f", str(ROOT / "compose.yaml"), "config", "--quiet"],
         cwd=ROOT,
+        env={**os.environ, "MQTT_USERNAME": "compose_test", "MQTT_PASSWORD": "unused"},
         capture_output=True,
         text=True,
         timeout=30,

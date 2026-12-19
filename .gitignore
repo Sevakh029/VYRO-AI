@@ -6,6 +6,8 @@ node_modules/
 !.env.example
 mosquitto/data/
 dashboard/dist/
+dashboard/public/mvp-verified.csv
+dashboard/public/mvp-verified.tmp
 dist/
 build/
 results/

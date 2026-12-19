@@ -118,9 +118,11 @@ def test_experiment_matrix_pairs_same_seed_routes_across_policies(
     tmp_path: Path,
 ) -> None:
     root = Path(__file__).resolve().parents[2]
-    routes_template = str(tmp_path / "normal_seed{seed}.rou.xml")
+    route_dir = tmp_path / "{workspace}"
+    route_dir.mkdir()
+    routes_template = str(route_dir / "normal_seed{seed}.rou.xml")
     for seed in (100, 101):
-        Path(routes_template.format(seed=seed, scenario="normal")).write_text(
+        (route_dir / f"normal_seed{seed}.rou.xml").write_text(
             "<routes />\n",
             encoding="utf-8",
         )

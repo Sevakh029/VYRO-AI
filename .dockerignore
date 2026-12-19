@@ -16,3 +16,10 @@ dashboard/dist/
 results/
 experiments/results/
 sim/output/
+mosquitto/data/
+mosquitto/log/
+*.zip
+*.bundle
+*.webm
+*.db-wal
+*.db-shm

@@ -19,6 +19,10 @@ from pathlib import Path
 from threading import Event
 from typing import Protocol, TextIO
 
+API_PORT = int(os.getenv("VYRO_API_PORT", "8000"))
+DASHBOARD_PORT = int(os.getenv("VYRO_DASHBOARD_PORT", "5173"))
+DASHBOARD_URL = f"http://127.0.0.1:{DASHBOARD_PORT}/"
+STACK_NAME = os.getenv("VYRO_QA_PROJECT") or "vyro"
 ROOT = Path(__file__).resolve().parents[1]
 STATUS_PERSISTENCE_GRACE_S = 15
 
@@ -54,13 +58,16 @@ def _configured_demo_routes_path(seed: int) -> Path:
     return route_path
 
 
-def _ensure_demo_routes(seed: int, env: dict[str, str]) -> Path:
+def _ensure_demo_routes(seed: int, env: dict[str, str], output_dir: Path | None = None) -> Path:
     route_path = _configured_demo_routes_path(seed)
+    if output_dir is not None:
+        route_path = output_dir / route_path.name
     command = [
         sys.executable,
         str(ROOT / "sim" / "generate_demo_routes.py"),
         "--config",
         str(ROOT / "sim" / "demo_mvp.json"),
+        *(["--output-dir", str(output_dir)] if output_dir else []),
         "--seed",
         str(seed),
     ]
@@ -94,7 +101,7 @@ def _wait_for_backend(deadline: float) -> None:
     while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(
-                "http://127.0.0.1:8000/health",
+                f"http://127.0.0.1:{API_PORT}/health",
                 timeout=2,
             ) as response:
                 health = json.loads(response.read())
@@ -468,7 +475,7 @@ def _capture_compose_evidence(
 
 
 def _wait_for_compose_services(deadline: float) -> None:
-    expected = {"vyro-mosquitto", "vyro-backend", "vyro-dashboard"}
+    expected = {f"{STACK_NAME}-mosquitto", f"{STACK_NAME}-backend", f"{STACK_NAME}-dashboard"}
     while time.monotonic() < deadline:
         result = subprocess.run(
             [
@@ -497,7 +504,7 @@ def _wait_for_compose_services(deadline: float) -> None:
             states[name][0] == "running"
             and (
                 states[name][1] == "healthy"
-                if name in {"vyro-mosquitto", "vyro-backend"}
+                if name in {f"{STACK_NAME}-mosquitto", f"{STACK_NAME}-backend"}
                 else True
             )
             for name in expected
@@ -644,7 +651,7 @@ def _record_process_health(
 def _wait_for_dashboard(deadline: float) -> None:
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen("http://127.0.0.1:5173/", timeout=2) as response:
+            with urllib.request.urlopen(DASHBOARD_URL, timeout=2) as response:
                 if response.status == 200 and b'id="root"' in response.read():
                     return
         except (OSError, urllib.error.URLError):
@@ -654,7 +661,7 @@ def _wait_for_dashboard(deadline: float) -> None:
 
 def _start_policy(seed: int = 100, policy: str = "vyro") -> None:
     request = urllib.request.Request(
-        "http://127.0.0.1:5173/api/scenario",
+        f"http://127.0.0.1:{DASHBOARD_PORT}/api/scenario",
         data=json.dumps({
             "name": f"normal_seed{seed}",
             "action": "start",
@@ -671,7 +678,7 @@ def _start_policy(seed: int = 100, policy: str = "vyro") -> None:
 
 def _stop_policy(seed: int = 100, policy: str = "vyro") -> None:
     request = urllib.request.Request(
-        "http://127.0.0.1:5173/api/scenario",
+        f"http://127.0.0.1:{DASHBOARD_PORT}/api/scenario",
         data=json.dumps({
             "name": f"normal_seed{seed}",
             "action": "stop",
@@ -1039,7 +1046,7 @@ def _kill_compose_broker() -> int:
             "inspect",
             "--format",
             "{{.State.ExitCode}}",
-            "vyro-mosquitto",
+            f"{STACK_NAME}-mosquitto",
         ],
         cwd=ROOT,
         capture_output=True,
@@ -1085,6 +1092,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=102)
     parser.add_argument("--policy", choices=("fixed", "vyro"), default="vyro")
     args = parser.parse_args()
+    expected_ports = (8000, 5173) if STACK_NAME == "vyro" else (28880, 25783)
+    if args.docker_services and (API_PORT, DASHBOARD_PORT) != expected_ports:
+        parser.error("Compose ports do not match the selected stack")
     if args.live_seconds < 60 or not 10 <= args.broker_kill_after < args.live_seconds:
         raise ValueError("require live-seconds >= 60 and 10 <= broker-kill-after < live-seconds")
     if args.realtime_delay <= 0:
@@ -1286,7 +1296,7 @@ def main() -> None:
             broker_identity = _process_identity(processes["broker"])
             processes["backend"] = subprocess.Popen(
                 [sys.executable, "-u", "-m", "uvicorn", "vyro_backend.app:app",
-                 "--host", "127.0.0.1", "--port", "8000", "--log-config",
+                 "--host", "127.0.0.1", "--port", str(API_PORT), "--log-config",
                  str(_write_backend_log_config(output))],
                 cwd=ROOT,
                 env=env,
@@ -1302,7 +1312,8 @@ def main() -> None:
                     "--host",
                     "127.0.0.1",
                     "--port",
-                    "5173",
+                    str(DASHBOARD_PORT),
+                    "--strictPort",
                 ],
                 cwd=ROOT / "dashboard",
                 env=env,
@@ -1311,7 +1322,7 @@ def main() -> None:
             )
         _wait_for_dashboard(time.monotonic() + 40)
 
-        routes = _ensure_demo_routes(args.seed, env)
+        routes = _ensure_demo_routes(args.seed, env, output)
         demo_config = json.loads(
             (ROOT / "sim" / "demo_mvp.json").read_text(encoding="utf-8")
         )
@@ -1321,6 +1332,12 @@ def main() -> None:
             str(ROOT / "sim" / "sumo_mqtt_bridge.py"),
             str(ROOT / str(demo_config["network_file"])),
             str(routes),
+            "--scenario-label",
+            str(demo_config["scenario"]),
+            "--seed",
+            str(args.seed),
+            "--additional-files",
+            str(ROOT / str(demo_config["additional_files"])),
             "--signals",
             str(ROOT / str(demo_config["signals_file"])),
             "--port",

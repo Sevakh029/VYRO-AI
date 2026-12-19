@@ -38,7 +38,7 @@ function trackedState(overrides = {}) {
 }
 
 describe('SignalMarker', () => {
-  it('renders the current phase and live time in phase', () => {
+  it('renders the latest measured phase and simulation time in phase', () => {
     render(
       <SignalMarker
         feature={feature}
@@ -47,12 +47,12 @@ describe('SignalMarker', () => {
       />,
     )
 
-    expect(screen.getByText('Phase 2 · 16 s')).toBeTruthy()
+    expect(screen.getByText('Phase 2 · 15 s')).toBeTruthy()
     expect(screen.getByTestId('signal-marker').getAttribute('data-color')).not.toBe(
       '#9299a3',
     )
     expect(screen.getByTestId('signal-popup').textContent).toContain('Last update:')
-    expect(screen.getByTestId('signal-popup').textContent).toContain('Time in phase: 16 s')
+    expect(screen.getByTestId('signal-popup').textContent).toContain('Time in phase: 15 s')
   })
 
   it('shows a grey no-data marker when the stored state is stale', () => {
@@ -88,4 +88,10 @@ describe('SignalMarker', () => {
     rerender(<SignalMarker feature={{ properties: {} }} now={now} />)
     expect(screen.queryByTestId('signal-marker')).toBeNull()
   })
+})
+
+it('does not add elapsed wall time to a paused simulation clock', () => {
+  render(<SignalMarker feature={feature}
+    intersectionsById={{ 'signal-1': trackedState() }} now={now + 1500} />)
+  expect(screen.getByTestId('signal-popup').textContent).toContain('Time in phase: 15 s')
 })

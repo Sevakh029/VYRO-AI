@@ -2,7 +2,7 @@ import { CircleMarker, Popup, Tooltip } from 'react-leaflet'
 import { isStale } from '../store'
 import { getSignalId } from './signalId'
 
-const PHASE_COLORS = ['#e5534b', '#3ecfb8', '#f0b429']
+const PHASE_COLORS = ['#3ecfb8', '#f0b429', '#e5534b']
 
 export function SignalMarker({
   feature,
@@ -46,23 +46,17 @@ export function SignalMarker({
     typeof state?.time_in_phase_s === 'number' &&
     Number.isFinite(state.time_in_phase_s) &&
     state.time_in_phase_s >= 0
-      ? state.time_in_phase_s +
-        Math.max(
-          0,
-          Math.floor((currentTime - (lastUpdatedMs ?? currentTime)) / 1000),
-        )
+      // Wall time can diverge from SUMO time during pauses and accelerated runs.
+      ? state.time_in_phase_s
       : null
   const phaseText = hasPhase ? String(phase) : 'No data'
   const timeText =
     secondsInPhase === null ? '—' : `${Math.floor(secondsInPhase)} s`
   const numericPhase =
     typeof phase === 'number' ? phase : Number.parseInt(phaseText, 10)
-  const phaseColorIndex = Number.isFinite(numericPhase)
-    ? ((Math.trunc(numericPhase) % PHASE_COLORS.length) + PHASE_COLORS.length) %
-      PHASE_COLORS.length
-    : phaseText.length % PHASE_COLORS.length
+  const phaseColorIndex = Number.isInteger(numericPhase) ? numericPhase : -1
   const color =
-    stale || !hasPhase ? '#9299a3' : PHASE_COLORS[phaseColorIndex]
+    stale || !hasPhase ? '#9299a3' : PHASE_COLORS[phaseColorIndex] ?? '#9299a3'
   const lastUpdated =
     lastUpdatedMs !== null
       ? new Date(lastUpdatedMs).toLocaleString()
@@ -74,9 +68,12 @@ export function SignalMarker({
       key={signalId}
       center={[latitude, longitude]}
       radius={8}
-      pathOptions={{ color, fillColor: color, fillOpacity: 1, weight: 2 }}
+      pathOptions={{
+        className: 'signal-position',
+        color, fillColor: color, fillOpacity: 1, weight: 2,
+      }}
     >
-      <Tooltip permanent direction="top" offset={[0, -8]}>
+      <Tooltip direction="top" offset={[0, -8]}>
         {tooltip}
       </Tooltip>
       <Popup>

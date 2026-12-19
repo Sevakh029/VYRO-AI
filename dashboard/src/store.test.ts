@@ -61,6 +61,18 @@ function receive(value: unknown, now = receivedAt) {
 }
 
 describe("dashboard store", () => {
+  it("ignores delayed vehicle samples and marks silent vehicles offline before removal", () => {
+    const state = receive(vehicle("a", new Date(receivedAt).toISOString()));
+    const late = dashboardStoreReducer(state, {
+      type: "message", receivedAt: receivedAt + 1,
+      value: vehicle("a", new Date(receivedAt - 1000).toISOString()),
+    });
+    expect(late.vehicles.a.lastUpdated).toBe(receivedAt);
+    const silent = dashboardStoreReducer(late, {
+      type: "prune", now: receivedAt + STALE_THRESHOLD_MS + 1,
+    });
+    expect(silent.vehicles.a.stale).toBe(true);
+  });
   it("uses message timestamps and falls back to local receive time", () => {
     const fromMessage = receive(vehicle("vehicle-1", "2026-11-24T11:59:59Z"));
     const fromLocalTime = receive(vehicle("vehicle-2"));
@@ -377,3 +389,43 @@ describe("dashboard store", () => {
     ).toEqual([]);
   });
 });
+
+it("preserves the newest decision when older pressure data arrives late", () => {
+  let store = createInitialDashboardStore();
+  for (const phase of [2, 0]) {
+    const timestamp = new Date(receivedAt + phase * 1000).toISOString();
+    store = dashboardStoreReducer(store, {
+      type: "message", receivedAt: receivedAt + 3000,
+      value: {
+        topic: "vyro/v1/controller/decision", schema_version: "0.2",
+        signal_id: "signal-1", state_phase: phase, time_in_phase_s: 12,
+        pressure_per_phase: { "0": 2, "2": 5 },
+        decisions: [{
+          action: { phase_id: 2, hold_s: 15, reason: "queue_pressure" }, safety: "pending",
+        }],
+        timestamp, ts_utc: timestamp,
+      },
+    });
+  }
+  expect(store.decisions["signal-1"].value.state_phase).toBe(2);
+});
+
+
+it.each([{ phase: 3 }, { signal_id: "other" }, { hold_s: 11 }])(
+  "ignores mismatched acknowledgements in both arrival orders %j", (change) => {
+    const cmd = command("x");
+    const bad = { ...acknowledgement("x"), ...change };
+    for (const order of [[cmd, bad], [bad, cmd]]) {
+      let store = createInitialDashboardStore();
+      for (const value of order) {
+        store = dashboardStoreReducer(store, { type: "message", value, receivedAt });
+      }
+      expect(store.commandHistory.map((item) => item.value.topic))
+        .toEqual(["vyro/v1/controller/command"]);
+      store = dashboardStoreReducer(store, {
+        type: "message", value: acknowledgement("x"), receivedAt,
+      });
+      expect(store.commandHistory).toHaveLength(2);
+    }
+  },
+);

@@ -112,7 +112,11 @@ def test_live_sumo_mqtt_command_ack_round_trip(tmp_path: Path) -> None:
         assert signal_id in traci.trafficlight.getIDList()
         assert signal_id in bridge.signals
         phase = bridge.signals[signal_id][0]
-        command = bus.publish(signal_id, phase, 5.0, "live round-trip verification")
+        minimum = next(
+            p.minimum_green_s for p in bridge.signal_safety_configs[signal_id].phases
+            if p.phase == phase
+        )
+        command = bus.publish(signal_id, phase, minimum, "live round-trip verification")
 
         deadline = time.monotonic() + 10
         while command.command_id not in bus.acks and time.monotonic() < deadline:

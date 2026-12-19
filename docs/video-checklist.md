@@ -1,35 +1,19 @@
-# Backup demo video checklist
+# Backup video acceptance
 
-This is the capture checklist for the demo owner. It does not record video.
-Follow [demo-script.md](./demo-script.md) for environment preparation and
-seed/API limitations.
+[VYRO-rehearsal.webm](VYRO-rehearsal.webm) shows the development dashboard
+with native normal traffic and accelerated simulation. The silent 35.591 s
+recording predates the final layout corrections. Local VLC playback reached
+the end. Presentation approval and second-machine checks remain open.
 
-## Before recording
+- [ ] Use the approved candidate and verified comparison on the presentation machine.
+- [ ] Disable fixtures. Hide terminals, notifications, account details and credentials.
+- [ ] Run the [demonstration](demo-script.md) with the full smoke test.
+- [ ] Record the actual dashboard, live map, nine signals, proposals and ACKs,
+      KPI units, freshness, health, and the ten paired seeds.
+- [ ] Keep the live 600-second population separate from stored full runs.
+- [ ] Save the recording beside the run identity, revision and hashes.
+- [ ] Play the entire file offline, check legibility and record its SHA-256.
+- [ ] Copy to both backup drives and verify playback on a second machine.
+- [ ] Keep a pre-opened local player ready and disclose recorded playback.
 
-- [ ] Prepare `normal_seed100.rou.xml` and start the configured broker/backend.
-- [ ] Start the SUMO MQTT bridge and dashboard; keep credentials out of view.
-- [ ] Open `http://localhost:5173` and confirm the page is ready.
-- [ ] Confirm the camera does not capture terminals, environment variables, or
-  local credentials.
-- [ ] Start the recording only after the dashboard is ready.
-
-## Click path and timing
-
-| Elapsed | Exact action | Capture check |
-| --- | --- | --- |
-| 0:00 | Show the live dashboard. | Header says **Live** once messages arrive; show received KPIs and map without implying fixed results. |
-| 0:30 | Click **Demo menu**. | Show selected/current scenario and the seed label **Not provided**. |
-| 0:45 | Choose **Normal**, choose **VYRO**, click **Start run**. | Show the confirmed `normal · running` status and policy. |
-| 1:15 | Click **Live dashboard**. | Show live data; include the speed legend and visible units. |
-| 2:00 | Keep the dashboard visible on signal status and network health. | Do not claim metrics that show unavailable/no samples; no alert fixture is enabled by default. |
-| 4:15 | Click **Policy comparison**. | Show the empty state if no sourced CSV is supplied. If a team-approved CSV is used, show its filename, scenario, and seed IDs. |
-| 4:45 | Click **Demo menu**, then click **Stop run**. | Show `normal · stopped` after the API response. |
-| 5:00 | End the recording. | After recording, stop the bridge separately with Ctrl+C. |
-
-## Claims to avoid
-
-- Do not claim the dashboard selected or displayed live seed 100; it is only
-  used to generate the route file and is absent from `/state`.
-- Do not claim that selecting Webster proves a fixed-time plan is active.
-- Do not show invented experiment numbers or describe the empty comparison
-  state as a measured result.
+A checklist alone cannot certify a recording.

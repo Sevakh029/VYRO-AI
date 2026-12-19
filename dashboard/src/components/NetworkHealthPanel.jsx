@@ -15,7 +15,9 @@ function commandAcknowledgementRate(history) {
       .filter(
         (item) =>
           item.value.topic === 'vyro/v1/controller/ack' &&
-          commands.has(item.value.command_id),
+          commands.has(item.value.command_id) &&
+          (typeof item.value.applied === 'boolean' ||
+            ['applied', 'rejected', 'delayed_applied', 'delayed_rejected'].includes(item.value.status)),
       )
       .map((item) => item.value.command_id),
   )
@@ -31,6 +33,7 @@ function NetworkHealthPanel({
   commandHistory = [],
   status,
   useMockHealth = false,
+  bridgeFallbackCount = null,
 }) {
   const [latencyState, setLatencyState] = useState({
     value: null,
@@ -108,7 +111,7 @@ function NetworkHealthPanel({
     (useMockHealth
       ? { percent: mockNetworkHealth.ackRatePercent, count: 0, source: 'mock' }
       : null)
-  const fallbackCount = useMockHealth ? mockNetworkHealth.fallbackCount : null
+  const fallbackCount = bridgeFallbackCount ?? (useMockHealth ? mockNetworkHealth.fallbackCount : null)
   const hasLiveHealthData =
     (latency !== null && latency.source !== 'mock') ||
     visibleAckRate?.source === 'live'
@@ -167,8 +170,8 @@ function NetworkHealthPanel({
           <dd>{fallbackCount === null ? '—' : fallbackCount}</dd>
           <small>
             {fallbackCount === null
-              ? 'Not exposed by backend. TODO(D07.07)'
-              : 'Demo fixture'}
+              ? 'Awaiting bridge fallback counter'
+              : bridgeFallbackCount === null ? 'Demo fixture' : 'Signal reversions reported by bridge'}
           </small>
         </div>
       </dl>

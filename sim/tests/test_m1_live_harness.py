@@ -55,6 +55,11 @@ def test_live_harness_generates_configured_routes_when_checkout_has_none(
     assert calls[0][-2:] == ["--seed", "102"]
     assert Path(calls[0][1]).name == "generate_demo_routes.py"
     assert "generated" in capsys.readouterr().out
+    original = route_path
+    route_path = tmp_path / "isolated" / original.name
+    assert _ensure_demo_routes(102, {}, route_path.parent) == route_path
+    assert calls[-1][-4:] == ["--output-dir", str(route_path.parent), "--seed", "102"]
+    assert original.read_bytes() == route_path.read_bytes()
 
 
 def test_compose_broker_restoration_waits_for_healthy_services(monkeypatch) -> None:

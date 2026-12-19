@@ -6,9 +6,11 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Protocol
 
+from vyro_controller.command_guard import validate_command
 from vyro_controller.decide import decide
+from vyro_controller.estimator import estimate_state
 from vyro_controller.pressure import PhaseWaitTracker
-from vyro_controller.safety import SignalSafety, signal_safety_from_dict, validate_action
+from vyro_controller.safety import SignalSafety, signal_safety_from_dict
 from vyro_controller.state import Action as StateAction
 from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
@@ -17,7 +19,7 @@ from vyro_controller.types import SignalConfig, parse_signals_config
 
 from .adapters import intersection_to_state
 from .in_memory_state import InMemoryTrafficState
-from .schemas import SignalCommand
+from .schemas import IntersectionState, SignalCommand
 
 logger = logging.getLogger(__name__)
 
@@ -249,14 +251,18 @@ class BackendOrchestrator:
             if phase.kind == "green"
         }
 
-    def tick(self) -> list[SignalCommand]:
+    def tick(
+        self, *, observations: dict[str, IntersectionState] | None = None
+    ) -> list[SignalCommand]:
         if not self._tick_lock.acquire(blocking=False):
             logger.debug("Skipped overlapping orchestrator tick")
             return []
         try:
             commands: list[SignalCommand] = []
             now = datetime.now(UTC)
-            intersections = self.traffic_state.latest_intersections()
+            intersections = (
+                self.traffic_state.latest_intersections() if observations is None else observations
+            )
             if not intersections:
                 logger.debug("No intersection state is available; skipping tick")
                 return commands
@@ -276,7 +282,7 @@ class BackendOrchestrator:
                     )
                     continue
 
-                state = intersection_to_state(intersection)
+                state = estimate_state(intersection_to_state(intersection))
                 pressure_config = self.pressure_configs.get(intersection_id)
                 if pressure_config is not None:
                     state = self.phase_wait_tracker.update(state, pressure_config)
@@ -295,17 +301,24 @@ class BackendOrchestrator:
                     else decisions
                 )
                 for action in action_items:
+                    typed = isinstance(action, ControllerAction)
                     action_decisions.append({
                         "action": {
-                            "intersection_id": getattr(action, "intersection_id", None),
-                            "phase_id": getattr(action, "phase_id", None),
-                            "hold_s": getattr(action, "hold_s", None),
+                            "intersection_id": (
+                                action.signal_id if typed
+                                else getattr(action, "intersection_id", None)
+                            ),
+                            "phase_id": (
+                                action.phase if typed else getattr(action, "phase_id", None)
+                            ),
+                            "hold_s": getattr(action, "hold_s", self.hold_s),
                             "reason": getattr(action, "reason", None),
                         },
                         "safety": "pending",
                     })
                     command = self._publish_action(action, state)
                     if command is not None:
+                        action_decisions[-1]["safety"] = "accepted"
                         commands.append(command)
                     else:
                         action_decisions[-1]["safety"] = "rejected"
@@ -385,7 +398,7 @@ class BackendOrchestrator:
                     detector_counts={},
                     timestamp=state_action.timestamp,
                 )
-            decision = validate_action(state_action, state, config)
+            decision = validate_command(state_action, state, config)
             if not decision.accepted:
                 logger.error(
                     "Rejected unsafe action for signal %s: %s",
@@ -434,6 +447,7 @@ class BackendOrchestrator:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self.traffic_state.wake_controller()
         with self._thread_lock:
             thread = self._thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
@@ -444,7 +458,11 @@ class BackendOrchestrator:
             return self._thread is not None and self._thread.is_alive()
 
     def _run_loop(self) -> None:
-        while not self._stop_event.wait(0):
-            self.tick()
-            if self._stop_event.wait(self.interval_s):
-                break
+        previous: dict[str, datetime] = {}
+        while not self._stop_event.is_set():
+            observations = self.traffic_state.next_observations(
+                previous, self.controlled_signal_ids, self._stop_event, self.interval_s
+            )
+            if observations and not self._stop_event.is_set():
+                self.tick(observations=observations)
+                previous.update({key: item.timestamp for key, item in observations.items()})

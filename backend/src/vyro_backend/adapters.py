@@ -11,6 +11,7 @@ def intersection_to_state(message: IntersectionState) -> SystemState:
         phase_id=message.phase_id,
         time_in_phase_s=message.time_in_phase_s,
         detector_counts=message.detector_counts,
+        lane_queue_counts=message.lane_queue_counts,
         timestamp=message.timestamp,
         schema_version=message.schema_version,
     )
@@ -22,6 +23,7 @@ def state_to_intersection(state: SystemState) -> IntersectionState:
         phase_id=state.phase_id,
         time_in_phase_s=state.time_in_phase_s,
         detector_counts=state.detector_counts,
+        lane_queue_counts=state.lane_queue_counts,
         timestamp=state.timestamp,
         schema_version=state.schema_version,
     )

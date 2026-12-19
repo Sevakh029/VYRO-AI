@@ -72,3 +72,25 @@ describe('useWebSocket', () => {
     unmount()
   })
 })
+
+
+it('ignores queued callbacks from a retired connection after reconnect', () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('WebSocket', MockWebSocket)
+  const { result } = renderHook(() => useWebSocket('ws://backend.test/ws'))
+  const retired = MockWebSocket.instances[0]
+  act(() => retired.close())
+  act(() => vi.advanceTimersByTime(1000))
+  const current = MockWebSocket.instances[1]
+  act(() => current.onopen?.(new Event('open')))
+  const before = result.current.store
+  act(() => {
+    retired.onmessage?.(new MessageEvent('message', { data: 'invalid' }))
+    retired.onclose?.(new CloseEvent('close'))
+    retired.onopen?.(new Event('open'))
+    vi.advanceTimersByTime(2000)
+  })
+  expect(result.current.status).toBe('open')
+  expect(MockWebSocket.instances).toHaveLength(2)
+  expect(result.current.store.droppedMessages).toBe(before.droppedMessages)
+})

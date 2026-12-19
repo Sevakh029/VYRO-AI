@@ -594,10 +594,8 @@
 }
 
 .map-note {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 12px;
+  margin: 0 14px 14px;
+  line-height: 1.45;
   padding: 8px 10px;
   border-radius: 8px;
   background: rgba(12, 18, 25, 0.9);
@@ -694,5 +692,32 @@
 
   .kpi-value {
     font-size: 28px;
+  }
+}
+
+.network-health-card, .congestion-alerts { padding: 1.25rem; min-width: 0; }
+.health-metrics { display: flex; gap: 1.25rem; flex-wrap: wrap; }
+.health-metrics dd { margin: 0.4rem 0; font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.health-metrics small, .demo-controls small { opacity: .8; }
+.demo-controls a { color: inherit; }
+.demo-controls button:disabled { opacity: .55; cursor: default; }
+.advisory-summary { padding: .85rem 1rem; overflow-wrap: anywhere; }
+.congestion-alert-list { max-height: 12rem; overflow: auto; }
+.comparison-bar-row { grid-template-columns: minmax(6rem, 9rem) minmax(2rem, 1fr) 6rem; }
+
+/* Keep nearby signals readable without obscuring vehicles with stacked labels. */
+.map .signal-position {
+  stroke: #f4f8fc;
+  stroke-width: 2px;
+}
+
+.map .vehicle-position {
+  stroke-width: 1px;
+}
+
+@media (max-width: 860px) {
+  .dashboard-grid > .card {
+    min-width: 0;
+    width: 100%;
   }
 }

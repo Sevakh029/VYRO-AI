@@ -245,3 +245,18 @@ def test_paced_batches_support_fractional_batch_sizes() -> None:
     )
 
     assert batches == [(30, True), (31, True)]
+
+
+def test_prepared_publications_are_identical_to_the_full_workload():
+    import json
+
+    from scripts.load_test_mqtt import load_templates
+
+    templates = load_templates("load-demo")
+    assert len(templates) == 200
+    for i, (prefix, suffix) in enumerate(templates):
+        timestamp = f"2026-12-18T12:00:00.{i:06d}Z"
+        assert prefix + timestamp.encode("ascii") + suffix == json.dumps({
+            "vehicle_id": f"load-demo-{i:03d}", "latitude": 40.205, "longitude": 44.492,
+            "speed_mps": 5.0, "heading_deg": 0.0, "timestamp": timestamp, "schema_version":"0.2"
+        }).encode("ascii")

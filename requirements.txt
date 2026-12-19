@@ -1,0 +1,9 @@
+# Python 3.11 development tools for the week-one simulation and analysis tasks.
+# Use pyproject.toml extras for the application and backend/requirements.lock for Docker.
+numpy==2.4.6
+pandas==3.1.1
+scikit-learn==1.9.1
+pytest==9.2.0
+sumolib==1.28.0
+traci==1.28.0
+paho-mqtt==2.2.0

@@ -387,3 +387,58 @@ def test_orchestrator_controls_only_configured_signal(tmp_path) -> None:
 
     commands = orchestrator.tick()
     assert [command.signal_id for command in commands] == ["signal-1"]
+
+
+def test_typed_decision_is_usable_by_live_dashboard() -> None:
+    state = InMemoryTrafficState()
+    state.receive_intersection(IntersectionState(
+        signal_id="signal-1", phase=0, time_in_phase_s=8, timestamp=datetime.now(UTC),
+    ))
+    feed = []
+    runner = BackendOrchestrator(
+        state, FakePublisher(), controller=lambda _: [ControllerAction("signal-1", 0, 5, "hold")],
+        signal_configs=safety_configs(), decision_callback=feed.append,
+    )
+    assert len(runner.tick_once()) == 1
+    result = feed[0]["decisions"][0]
+    assert result["action"]["phase_id"] == 0
+    assert result["action"]["intersection_id"] == "signal-1"
+    assert result["safety"] == "accepted"
+
+
+def test_duplicate_and_out_of_order_states_are_not_republished():
+    from threading import Event
+
+    traffic = InMemoryTrafficState()
+    ts = datetime.now(UTC)
+    add_intersection(traffic, ts)
+    add_intersection(traffic, ts - timedelta(seconds=2))
+    targets = frozenset(["signal-1", "signal-2"])
+    stop = Event()
+    batch = traffic.next_observations({}, targets, stop, 0)
+    assert list(batch) == ["signal-1"]
+    assert batch["signal-1"].timestamp == ts
+    add_intersection(traffic, ts)
+    assert not traffic.next_observations({"signal-1": ts}, targets, stop, 0)
+    stop.set()
+    assert not traffic.next_observations({}, targets, stop, 0)
+
+
+def test_controller_thread_wakes_on_observation_and_stops_while_idle():
+    from threading import Event
+
+    traffic = InMemoryTrafficState()
+    publisher = FakePublisher()
+    finished = Event()
+    runner = BackendOrchestrator(
+        traffic, publisher, interval_s=30, controlled_signal_ids=["signal-1"],
+        signal_configs=safety_configs(), decision_callback=lambda _: finished.set(),
+    )
+    runner.start()
+    try:
+        add_intersection(traffic)
+        assert finished.wait(2)
+        assert len(publisher.commands) == 1
+    finally:
+        runner.stop()
+    assert not runner.is_running()

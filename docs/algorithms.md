@@ -2,7 +2,10 @@
 
 ## Estimator
 
-`estimate_queues()` starts with observed per-approach detector counts. It can
+`estimate_queues()` uses lane queue counts when present and falls back to
+detector counts when the queue field is absent. The live orchestrator passes
+intersection observations only. No live probe distance is inferred from GPS.
+The estimator library can
 also count supplied probe vehicles that are within 50 m of the stop line and
 travelling at no more than 0.5 m/s. When both sources are present, it takes the
 larger count per approach rather than adding them, to avoid double-counting.
@@ -59,5 +62,10 @@ minimum-green change is justified by this evidence. The seed-106 and seed-108
 losses remain documented for follow-up; heavy-scenario tuning remains blocked
 by incomplete heavy-run evidence.
 
-The detector is not wired into the phase decision path. The estimate and
-detector are independent inputs to future orchestration and alert publishing.
+The bridge feeds observed approach mean speed relative to the edge speed
+limit into the congestion detector. Detection is informational. It does not
+alter phase timing. The estimator uses lane halting counts when present.
+Approach vehicle counts retain their original meaning. The live controller
+waits for fresh observations from configured signals. On timeout only
+updated signals are considered. The bridge checks safety again before
+applying queued commands and advancing SUMO.

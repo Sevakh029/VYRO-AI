@@ -1,5 +1,5 @@
-import time
 from datetime import UTC, datetime
+from threading import Event
 
 import pytest
 from pydantic import ValidationError
@@ -13,9 +13,72 @@ from vyro_backend.command_bus import (
 from vyro_backend.schemas import ControllerAck, SignalCommand
 
 
+def _timeout_bus(publisher, timeout_s, statuses=None):
+    # Observe the real timer callback, not an assumed thread scheduling delay.
+    elapsed = Event()
+
+    def observe(event):
+        if statuses is not None:
+            statuses.append(event)
+        if event["status"] == "timeout":
+            elapsed.set()
+
+    return CommandBus(publisher, timeout_s=timeout_s, status_callback=observe), elapsed
+
+
+def _applied(command):
+    return ControllerAck(
+        command_id=command.command_id, signal_id=command.signal_id,
+        phase=command.phase, hold_s=command.hold_s, applied=True,
+        reason="applied", ts_utc=datetime.now(UTC),
+    )
+
+
+def test_fast_ack_cannot_publish_terminal_status_twice():
+    events = []
+
+    def immediate(command):
+        assert bus.acknowledge(_applied(command))
+
+    bus = CommandBus(immediate, status_callback=lambda event: events.append(event["status"]))
+    bus.publish("s", 0, 15, "pressure")
+    assert events == ["pending", "applied"]
+
+
+def test_reset_keeps_pending_until_ack_or_timeout(monkeypatch):
+    import asyncio
+
+    from vyro_backend import app
+
+    bus = CommandBus(lambda command: None, timeout_s=5)
+    monkeypatch.setattr(app, "acknowledgement_bus", bus)
+    command = bus.publish("s", 0, 15, "pressure")
+    try:
+        asyncio.run(app.scenario(app.ScenarioRequest(action="reset")))
+        assert bus.acknowledge(_applied(command))
+        assert bus.statuses[command.command_id]["status"] == "applied"
+    finally:
+        bus.close()
+
+
+def test_terminal_history_is_bounded_without_evicting_pending():
+    bus = CommandBus(lambda command: None, timeout_s=5, history_limit=2)
+    try:
+        pending = bus.publish("s", 0, 15, "pressure")
+        for _ in range(4):
+            command = bus.publish("s", 0, 15, "pressure")
+            assert bus.acknowledge(_applied(command))
+        assert len(bus.acks) == len(bus._seen_ack_ids) == 2
+        assert len(bus.statuses) == 3 and pending.command_id in bus.pending
+        assert bus.acknowledge(_applied(pending))
+        assert len(bus.statuses) == 2
+    finally:
+        bus.close()
+
+
 def test_command_bus_publishes_batch_with_v11_ids_and_ack_cancels_fallback() -> None:
     published = []
-    bus = CommandBus(published.append, timeout_s=0.1)
+    bus, elapsed = _timeout_bus(published.append, timeout_s=0.1)
 
     commands = bus.publish_batch(
         [
@@ -39,16 +102,16 @@ def test_command_bus_publishes_batch_with_v11_ids_and_ack_cancels_fallback() -> 
         ts_utc=datetime.now(UTC),
     )
     assert bus.acknowledge(ack)
-    time.sleep(0.15)
+    assert elapsed.wait(1), "Missing timeout callback"
     assert bus.fallback_count == 1
     bus.close()
 
 
 def test_command_bus_fallback_is_counted_when_ack_never_arrives() -> None:
-    bus = CommandBus(lambda command: None, timeout_s=0.01)
+    bus, elapsed = _timeout_bus(lambda command: None, timeout_s=0.01)
 
     bus.publish("signal-1", 2, 15.0, "pressure")
-    time.sleep(0.03)
+    assert elapsed.wait(1), "Missing timeout callback"
 
     assert bus.fallback_count == 1
     assert bus.status_snapshot() == {"pending_count": 0, "fallback_count": 1}
@@ -279,9 +342,9 @@ def test_duplicate_acknowledgement_is_safe() -> None:
 
 
 def test_delayed_acknowledgement_after_timeout_is_recorded() -> None:
-    bus = CommandBus(lambda command: None, timeout_s=0.01)
+    bus, elapsed = _timeout_bus(lambda command: None, timeout_s=0.01)
     command = bus.publish("signal-1", 1, 15, "pressure")
-    time.sleep(0.03)
+    assert elapsed.wait(1), "Missing timeout callback"
     ack = ControllerAck(
         command_id=command.command_id,
         signal_id="signal-1",
@@ -305,9 +368,9 @@ def test_delayed_acknowledgement_after_timeout_is_recorded() -> None:
     ],
 )
 def test_mismatched_delayed_acknowledgement_is_not_applied(changes) -> None:
-    bus = CommandBus(lambda command: None, timeout_s=0.01)
+    bus, elapsed = _timeout_bus(lambda command: None, timeout_s=0.01)
     command = bus.publish("signal-1", 1, 15, "pressure")
-    time.sleep(0.03)
+    assert elapsed.wait(1), "Missing timeout callback"
     ack_fields = {
         "command_id": command.command_id,
         "signal_id": command.signal_id,
@@ -327,9 +390,9 @@ def test_mismatched_delayed_acknowledgement_is_not_applied(changes) -> None:
 
 
 def test_valid_delayed_acknowledgement_is_counted_once() -> None:
-    bus = CommandBus(lambda command: None, timeout_s=0.01)
+    bus, elapsed = _timeout_bus(lambda command: None, timeout_s=0.01)
     command = bus.publish("signal-1", 1, 15, "pressure")
-    time.sleep(0.03)
+    assert elapsed.wait(1), "Missing timeout callback"
     ack = ControllerAck(
         command_id=command.command_id,
         signal_id=command.signal_id,
@@ -348,9 +411,9 @@ def test_valid_delayed_acknowledgement_is_counted_once() -> None:
 
 def test_timeout_status_includes_command_id_for_persistence() -> None:
     statuses = []
-    bus = CommandBus(lambda command: None, timeout_s=0.01, status_callback=statuses.append)
+    bus, elapsed = _timeout_bus(lambda command: None, timeout_s=0.01, statuses=statuses)
     command = bus.publish("signal-1", 1, 15, "pressure")
-    time.sleep(0.03)
+    assert elapsed.wait(1), "Missing timeout callback"
 
     assert bus.statuses[command.command_id]["status"] == "timeout"
     assert statuses[-1]["command_id"] == command.command_id
@@ -376,3 +439,37 @@ def test_publication_failure_status_is_published_without_acknowledgement() -> No
     assert "command_id" in statuses[-1]
     assert all("ack" not in status for status in statuses)
     bus.close()
+
+
+@pytest.mark.parametrize("changes", [{"signal_id":"other"},{"phase":2},{"hold_s":1}])
+def test_wrong_ack_cannot_consume_pending_command(changes):
+    bus = CommandBus(lambda command: None)
+    try:
+        cmd = bus.publish("one", 0, 10, "hold")
+        correct = _applied(cmd)
+        assert not bus.acknowledge(correct.model_copy(update=changes))
+        assert cmd.command_id in bus.pending and cmd.command_id not in bus.acks
+        assert bus.acknowledge(correct)
+        assert not bus.pending and bus.acks[cmd.command_id] == correct
+    finally:
+        bus.close()
+
+
+def test_wrong_ack_does_not_cancel_timeout():
+    bus, elapsed = _timeout_bus(lambda command: None, timeout_s=0.1)
+    try:
+        cmd = bus.publish("one", 0, 10, "hold")
+        assert not bus.acknowledge(_applied(cmd).model_copy(update={"phase": 7}))
+        assert elapsed.wait(1)
+        assert bus.fallback_count == 1
+    finally:
+        bus.close()
+
+
+@pytest.mark.parametrize("field,value", [("phase", False), ("hold_s", True), ("applied","false")])
+def test_ack_values_are_not_coerced(field,value):
+    fields = dict(signal_id="one", command_id="cmd", phase=0, hold_s=1, applied=True,
+                  reason="ok", ts_utc=datetime.now(UTC))
+    fields[field] = value
+    with pytest.raises(ValidationError):
+        ControllerAck(**fields)

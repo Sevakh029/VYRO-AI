@@ -59,17 +59,9 @@ P2 reading and setup notes are in
 
 ## P3: Backend and communications
 
-Start the MQTT broker:
-
-```powershell
-docker compose up -d --build
-```
-
-Linux/macOS:
-
-```bash
-docker compose up -d --build
-```
+For a native development backend start only the broker with
+`docker compose up -d mosquitto`. The full Compose stack includes a backend
+and dashboard. Avoid two processes on the same port.
 
 Run the backend API:
 
@@ -87,13 +79,34 @@ PYTHONPATH=backend/src python -m uvicorn vyro_backend.app:app --host 127.0.0.1 -
 
 Check it at <http://127.0.0.1:8000/health>.
 
-For a complete Windows demo startup, set `SUMO_HOME`, copy and configure
-`.env`, then run:
+### Windows demo and verified comparison
 
-```powershell
+Use Python 3.11, SUMO 1.28.0 with its tools, Docker Desktop in Linux mode and
+a private .env configured above. Use a clean project on an idle host with
+ports 1884, 8000 and 5173 free. Do not run the native servers alongside it.
+
+Prepare the comparison once from the repository root. If results/mvp exists,
+skip generation and verify the existing archive first. Use a separate
+checkout for new evidence if an archive is already present.
+
+~~~powershell
 $env:SUMO_HOME = "C:\Program Files (x86)\SUMO"
-.\scripts\start_mvp.ps1
-```
+python sim/run_tuning_matrix.py --scenarios normal --seeds 100 101 102 103 104 105 106 107 108 109 --output results/mvp
+python -m sim.verify_mvp results/mvp --dashboard
+python scripts/archive_results.py results/mvp
+~~~
+
+Stop on a nonzero exit. The verifier checks revision, source and input hashes,
+SUMO completion, vehicle IDs, metrics and aggregates. Retain the archive with
+the checkout and patch. The generated dashboard file requires a rebuild.
+A live stack without a verified comparison cannot pass release acceptance.
+
+Start one complete demo and open http://127.0.0.1:5173 in a browser.
+Follow the [walkthrough](docs/demo-script.md).
+
+~~~powershell
+.\scripts\start_mvp.ps1 -WaitForCompletion
+~~~
 
 The script uses the approved `sim/demo_mvp.json` configuration (normal/VYRO,
 seed 102, 600 seconds), generates routes from that configuration, starts and
@@ -110,20 +123,16 @@ own `sim/output/mvp-startup/<run-id>/` directory. Docker runtime dependencies
 are pinned in `backend/requirements.lock`; container base images and Mosquitto
 are pinned by digest.
 
-Run the MQTT hello-world pair in separate terminals:
+Check broker authentication, subscription, QoS 1 acknowledgement and receipt
+of the same non-retained message from the running backend container.
 
 ```powershell
-$env:PYTHONPATH = "backend/src"
-python -m vyro_backend.mqtt_subscriber
-python -m vyro_backend.hello_mqtt
+docker compose exec -T backend python -m vyro_backend.hello_mqtt --host mosquitto --port 1883
 ```
 
-Linux/macOS:
-
-```bash
-PYTHONPATH=backend/src python -m vyro_backend.mqtt_subscriber
-PYTHONPATH=backend/src python -m vyro_backend.hello_mqtt
-```
+For a native broker, provide MQTT_HOST, MQTT_PORT, MQTT_USERNAME and
+MQTT_PASSWORD through the environment and run `python -m vyro_backend.hello_mqtt`.
+The check exits unsuccessfully on a timeout or a missing acknowledgement.
 
 Run the fake-vehicle publisher in another terminal. It publishes the 200 stable
 vehicle IDs once per second to `vyro/v1/vehicle/state`; broker settings can be
@@ -181,4 +190,13 @@ The installed SUMO example has been smoke-tested headlessly. Candidate network
 screening is reproducible with `python sim/rank_nets.py`; it overwrites
 `sim/area_report.md` from the checked-in network files.
 
- 
+
+### Isolated candidate checks
+
+If another VYRO stack is already running, leave its ports and databases
+alone. Use [the isolated checks](docs/candidate-checks.md) for build,
+throughput, recovery and three complete rehearsals. They use unique
+Compose projects, volumes and loopback ports. The dashboard forwards
+/api and /ws through its own origin by default. The current release
+comparison uses the frozen plan. The separate two-turn network candidate
+requires scientific review before it can replace any reference.

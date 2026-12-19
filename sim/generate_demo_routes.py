@@ -8,13 +8,16 @@ import math
 import os
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from vyro_controller.seeds import TUNING_SEEDS
 
 try:
+    from .route_checks import check_routes
     from .sumo_tools import build_random_trips_command, resolve_sumo_tools
 except ImportError:
+    from route_checks import check_routes
     from sumo_tools import build_random_trips_command, resolve_sumo_tools
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +75,7 @@ def generate_demo_routes(
     root: Path = ROOT,
     sumo_home: Path | None = None,
     python_executable: str = sys.executable,
+    output_dir: Path | None = None,
 ) -> Path:
     config = load_demo_config(config_path)
     selected_seed = config["seed"] if seed is None else seed
@@ -93,6 +97,10 @@ def generate_demo_routes(
 
     tools = resolve_sumo_tools(selected_sumo_home)
     route_file = route_path_for_seed(config, selected_seed, root=root)
+    if output_dir is not None:
+        route_file = output_dir / route_file.name
+        if route_file.exists():
+            raise FileExistsError(f"Refusing to overwrite {route_file}")
     error_log = route_file.with_suffix(".routing.log")
     route_file.parent.mkdir(parents=True, exist_ok=True)
     command = build_random_trips_command(
@@ -108,15 +116,29 @@ def generate_demo_routes(
     subprocess.run(command, cwd=root, check=True)
     if not route_file.is_file():
         raise RuntimeError(f"SUMO route generation did not create {route_file}")
+    expected = math.ceil(int(config["duration_seconds"]) / float(config["demand_period_seconds"]))
+    validate_demand(route_file, expected)
+    check_routes(
+        route_file, network_file, count=expected,
+        period=float(config["demand_period_seconds"]), trips=route_file.with_suffix(".trips.xml"),
+    )
     return route_file
+
+
+def validate_demand(route_file: Path, expected: int) -> None:
+    vehicles = ET.parse(route_file).getroot().findall("vehicle")
+    ids = {vehicle.get("id") for vehicle in vehicles}
+    if len(vehicles) != expected or len(ids) != expected or not all(ids):
+        raise ValueError(f"Expected {expected} distinct demo vehicles in {route_file}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEMO_CONFIG)
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    print(generate_demo_routes(config_path=args.config, seed=args.seed))
+    print(generate_demo_routes(config_path=args.config, seed=args.seed, output_dir=args.output_dir))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,20 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+$stackName = "vyro"
+$apiPort = 8000
+$webPort = 5173
 $logDir = Join-Path $root "sim\output\mvp-startup"
+if ($env:VYRO_QA_PROJECT) {
+    if ($env:VYRO_QA_PROJECT -notmatch '^vyroqa[0-9a-f]{12}$' -or
+        $env:VYRO_QA_PROJECT -ne $env:COMPOSE_PROJECT_NAME -or -not $env:COMPOSE_FILE) {
+        throw "Invalid isolated Compose context"
+    }
+    $stackName = $env:VYRO_QA_PROJECT
+    $logDir = Join-Path $logDir $stackName
+    $apiPort = 28880
+    $webPort = 25783
+}
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $pidFile = Join-Path $logDir "bridge.pid"
 $runId = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -44,7 +57,11 @@ function Stop-ExistingBridge {
     $bridgeScript = Join-Path $root "sim\sumo_mqtt_bridge.py"
     $bridgeProcesses = @(
         Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction Stop |
-            Where-Object { $_.CommandLine -like "*$bridgeScript*" }
+            Where-Object {
+                $_.CommandLine -like "*$bridgeScript*" -and
+                $_.CommandLine.Contains($logDir + "\") -and
+                ($env:VYRO_QA_PROJECT -or $_.CommandLine -notlike "*\mvp-startup\vyroqa*")
+            }
     )
     $recordedPid = $null
     if (Test-Path $pidFile) {
@@ -96,14 +113,22 @@ if ($LASTEXITCODE -ne 0) { throw "docker compose config validation failed" }
 
 Get-Content ".env" | Where-Object { $_ -match "^[A-Za-z_][A-Za-z0-9_]*=" } | ForEach-Object {
     $name, $value = $_ -split "=", 2
-    [Environment]::SetEnvironmentVariable($name.Trim(), $value.Trim().Trim('"'), "Process")
+    if ($name -in @("MQTT_USERNAME", "MQTT_PASSWORD", "MQTT_HOST", "MQTT_PORT")) {
+        [Environment]::SetEnvironmentVariable($name.Trim(), $value.Trim().Trim('"'), "Process")
+    }
 }
 if (-not $env:MQTT_USERNAME -or -not $env:MQTT_PASSWORD) {
     throw ".env must define MQTT_USERNAME and MQTT_PASSWORD."
 }
+$env:VYRO_API_PORT = "$apiPort"
+$env:VYRO_DASHBOARD_PORT = "$webPort"
+if ($env:VYRO_QA_PROJECT) {
+    $env:MQTT_HOST = "127.0.0.1"
+    $env:MQTT_PORT = "28884"
+}
 if (-not $env:MQTT_HOST) { $env:MQTT_HOST = "127.0.0.1" }
 if (-not $env:MQTT_PORT) { $env:MQTT_PORT = "1884" }
-$env:PYTHONPATH = "backend/src"
+$env:PYTHONPATH = "$root\backend\src;$root\controller\src;$env:PYTHONPATH"
 
 $configPath = Join-Path $root "sim\demo_mvp.json"
 if (-not (Test-Path $configPath)) { throw "Approved demo config missing: $configPath" }
@@ -129,18 +154,24 @@ $runInfo = [ordered]@{
 }
 $runInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
 $network = Join-Path $root $demo.network_file
-$routes = Join-Path $root $demo.routes_file
+$routes = Join-Path $evidenceDir (Split-Path -Leaf $demo.routes_file)
 $signals = Join-Path $root $demo.signals_file
 New-Item -ItemType Directory -Force (Split-Path $routes) | Out-Null
 if (-not (Test-Path $network)) { throw "SUMO network missing: $network" }
 if (-not (Test-Path $signals)) { throw "SUMO signal config missing: $signals" }
-& python sim\generate_demo_routes.py --config $configPath
+& python sim\generate_demo_routes.py --config $configPath --output-dir $evidenceDir
 if ($LASTEXITCODE -ne 0) {
     throw "Canonical SUMO route generation failed with exit code $LASTEXITCODE."
 }
 if (-not (Test-Path $routes)) { throw "SUMO route generation did not create: $routes" }
 $runInfo.routes_file = $routes
 
+if (Test-Path "results\mvp\matrix.csv") {
+    & python -m sim.verify_mvp results/mvp --dashboard
+    if ($LASTEXITCODE -ne 0) { throw "Comparison evidence validation failed." }
+} elseif (Test-Path "dashboard\public\mvp-verified.csv") {
+    throw "Cannot verify the comparison CSV without results/mvp. Restore the evidence first."
+}
 Write-StartupLog "Starting Docker Compose services"
 docker compose up -d --build
 if ($LASTEXITCODE -ne 0) { throw "docker compose up failed with exit code $LASTEXITCODE" }
@@ -150,9 +181,9 @@ $dashboardError = "dashboard health check has not completed"
 do {
     $statusLines = @(docker compose ps --format json)
     if ($LASTEXITCODE -eq 0) {
-        $statusLines | Out-File -FilePath (Join-Path $logDir "compose-status.jsonl")
+        $statusLines | Out-File -FilePath (Join-Path $evidenceDir "compose-status.jsonl")
     }
-    $healthStates = @(docker inspect vyro-mosquitto vyro-backend --format '{{.State.Health.Status}}' 2>&1)
+    $healthStates = @(docker inspect "$stackName-mosquitto" "$stackName-backend" --format '{{.State.Health.Status}}' 2>&1)
     $servicesHealthy = (
         $LASTEXITCODE -eq 0 -and
         $healthStates.Count -eq 2 -and
@@ -160,7 +191,7 @@ do {
     )
     if ($servicesHealthy) {
         try {
-            $dashboardResponse = Invoke-WebRequest -Uri "http://127.0.0.1:5173/" -TimeoutSec 3 -UseBasicParsing
+            $dashboardResponse = Invoke-WebRequest -Uri "http://127.0.0.1:$webPort/" -TimeoutSec 3 -UseBasicParsing
             if ($dashboardResponse.StatusCode -eq 200) { break }
         } catch {
             $dashboardError = $_.Exception.Message
@@ -181,7 +212,7 @@ $stopBeforeRun = @{
     policy = $demo.policy
 } | ConvertTo-Json -Compress
 $scenarioState = Invoke-RestMethod `
-    -Uri "http://127.0.0.1:8000/scenario" `
+    -Uri "http://127.0.0.1:$apiPort/scenario" `
     -Method Post `
     -ContentType "application/json" `
     -Body $stopBeforeRun `
@@ -190,7 +221,7 @@ if ($scenarioState.status -ne "stopped") {
     throw "Backend orchestrator could not be stopped before the demo."
 }
 $commandStatusBeforeRun = Invoke-RestMethod `
-    -Uri "http://127.0.0.1:8000/metrics/command-status" `
+    -Uri "http://127.0.0.1:$apiPort/metrics/command-status" `
     -TimeoutSec 5
 if ($commandStatusBeforeRun.orchestrator_running -or $commandStatusBeforeRun.pending_count -ne 0) {
     throw "Backend did not reach an idle command state before the demo."
@@ -198,11 +229,14 @@ if ($commandStatusBeforeRun.orchestrator_running -or $commandStatusBeforeRun.pen
 $runInfo.fallback_count_before_simulation = [int]$commandStatusBeforeRun.fallback_count
 $runInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
 
-$tripInfo = Join-Path $root "sim\output\mvp-normal-seed$($demo.seed)-tripinfo.xml"
+$tripInfo = Join-Path $evidenceDir "tripinfo.xml"
 $bridgeArgs = @(
     "`"$root\sim\sumo_mqtt_bridge.py`"",
     "`"$network`"",
     "`"$routes`"",
+    "--scenario-label", "$($demo.scenario)",
+    "--seed", "$($demo.seed)",
+    "--additional-files", "`"$(Join-Path $root $demo.additional_files)`"",
     "--signals",
     "`"$signals`"",
     "--host",
@@ -211,12 +245,13 @@ $bridgeArgs = @(
     $env:MQTT_PORT,
     "--end",
     "$($demo.duration_seconds)",
+    "--await-signal-batch",
     "--realtime-delay",
     "1",
     "--tripinfo-output",
     "`"$tripInfo`""
 )
-$bridgeProcess = Start-Process -FilePath "python" -ArgumentList $bridgeArgs -WorkingDirectory $root -RedirectStandardOutput $bridgeLog -RedirectStandardError $bridgeErrorLog -PassThru
+$bridgeProcess = Start-Process -WindowStyle Hidden -FilePath "python" -ArgumentList $bridgeArgs -WorkingDirectory $root -RedirectStandardOutput $bridgeLog -RedirectStandardError $bridgeErrorLog -PassThru
 Set-Content -LiteralPath $pidFile -Value $bridgeProcess.Id
 Start-Sleep -Seconds 3
 $bridgeProcess.Refresh()
@@ -236,7 +271,7 @@ if (-not $SkipSmoke) {
 }
 $runInfo.bridge_pid = $bridgeProcess.Id
 $runInfo.startup_duration_s = [math]::Round(((Get-Date) - $startupStartedAt).TotalSeconds, 3)
-$runInfo.dashboard_url = "http://127.0.0.1:5173"
+$runInfo.dashboard_url = "http://127.0.0.1:$webPort"
 $runInfo | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $runInfoPath -Encoding UTF8
 if ($WaitForCompletion) {
     Write-StartupLog "Monitoring the bridge and draining pending commands before SUMO ends"
@@ -274,7 +309,7 @@ if ($WaitForCompletion) {
                     policy = $demo.policy
                 } | ConvertTo-Json -Compress
                 $scenarioState = Invoke-RestMethod `
-                    -Uri "http://127.0.0.1:8000/scenario" `
+                    -Uri "http://127.0.0.1:$apiPort/scenario" `
                     -Method Post `
                     -ContentType "application/json" `
                     -Body $stopScenario `
@@ -289,7 +324,7 @@ if ($WaitForCompletion) {
                 $drainDeadline = (Get-Date).AddSeconds(10)
                 do {
                     $commandStatus = Invoke-RestMethod `
-                        -Uri "http://127.0.0.1:8000/metrics/command-status" `
+                        -Uri "http://127.0.0.1:$apiPort/metrics/command-status" `
                         -TimeoutSec 5
                     if ($commandStatus.pending_count -eq 0) { break }
                     Start-Sleep -Milliseconds 200
@@ -336,7 +371,7 @@ if ($WaitForCompletion) {
             throw "SUMO bridge exited without reaching the configured $($demo.duration_seconds)-second end. Log: $bridgeLog"
         }
         $finalCommandStatus = Invoke-RestMethod `
-            -Uri "http://127.0.0.1:8000/metrics/command-status" `
+            -Uri "http://127.0.0.1:$apiPort/metrics/command-status" `
             -TimeoutSec 5
         if (
             $finalCommandStatus.pending_count -ne 0 -or
@@ -369,4 +404,4 @@ if ($WaitForCompletion) {
         if ($null -ne $bridgeStream) { $bridgeStream.Dispose() }
     }
 }
-Write-StartupLog "VYRO MVP dashboard: http://127.0.0.1:5173"
+Write-StartupLog "VYRO MVP dashboard: http://127.0.0.1:$webPort"

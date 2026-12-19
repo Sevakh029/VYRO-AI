@@ -1,29 +1,10 @@
 # VYRO dashboard user guide
 
-## Quickstart
-
-1. Follow the repository [quickstart](../README.md#installation) to create the
-   Python environment and configure local MQTT credentials.
-2. Start the broker with `docker compose up -d --build`, then start the
-   FastAPI backend as described in the repository README.
-3. Start the dashboard:
-
-   ```powershell
-   cd dashboard
-   npm ci
-   npm run dev
-   ```
-
-4. Open <http://localhost:5173>. The backend WebSocket defaults to
-   `ws://127.0.0.1:8000/ws`; use the dashboard environment variables documented
-   in [dashboard/README.md](../dashboard/README.md) to override its host.
-5. To see live map and signal data, run the configured SUMO/MQTT bridge. The
-   [demo script](./demo-script.md) describes the current end-to-end route.
-
-The dashboard is a separate development server; the current Compose
-configuration does not serve it.
-
-## Pages
+Follow the [Windows startup instructions](../README.md) and
+[walkthrough](demo-script.md). Compose serves the dashboard on port 5173,
+the backend on 8000, and MQTT on 1884. The Vite dev server is an alternative
+for UI development. Run npm ci and npm run dev in dashboard only when the
+Compose dashboard port is unused.
 
 ### Live dashboard
 
@@ -38,54 +19,38 @@ Loading, error, empty, and stale states are explicit. A **Stale data** badge
 means retained WebSocket data has not been refreshed. On a recovered socket,
 the badge clears as fresh messages arrive for the retained streams.
 
-### Demo menu
+### Scenario controls
 
-Select **Demo menu** in the top navigation. Choose normal/heavy and
-Webster (fixed-time)/VYRO, then choose **Start run** or **Stop run**. The page
-uses the existing backend `/scenario` contract and shows its confirmed state.
-The current `/state` response does not provide a seed; the UI labels this
-instead of inferring one.
-
-The API records a selected policy but does not confirm that a fixed-time
-program is applied by the SUMO bridge. Do not treat selecting Webster as proof
-of a completed fixed-time control run.
+The policy selector chooses the next backend start action. Start controller
+requires fresh normal-demand telemetry. Stop controller and Reset backend
+operate on backend state. SUMO continues until the bridge exits. A fixed
+selection alone cannot establish a completed fixed-time experiment.
+The seed comes from the bridge. Use a new launch to restart the simulation.
 
 ### Policy comparison
 
-Select **Policy comparison** to import source CSV files. Required columns are
-`policy`, `waiting_time_s`, and `time_loss_s`; `scenario` and `seed` identify
-the comparison groups. Seeded rows are summarized by policy and scenario as
-mean ± sample standard deviation; unseeded rows are not included. Duplicate
-scenario/policy/seed samples are rejected. Source filenames and scenario/seed
-IDs remain visible for provenance.
+The comparison link opens a section of the same page. The dashboard reads
+/mvp-verified.csv, generated before the build by the verifier. Check the
+ten pairs, source row counts and population deviations before presenting.
+An empty page, partial CSV, historical sample or mock fixture is insufficient.
 
-No experiment values are bundled. Do not treat an empty page or an opt-in demo
-fixture as a measured result.
+### Faults and recovery
 
-## Demo fixtures and missing upstream feeds
+A disconnected feed marks retained observations stale. Reconnect with the
+same stack and check for fresh telemetry and new command IDs. Acknowledged
+commands include explicit rejections. The fallback counter records actual
+signal reversions. Follow the kill-test checklist on an isolated stack only.
+Retain failed runs and restart the full demonstration sequence after fixes.
 
-Demo fixtures are disabled by default and must remain visibly labeled:
 
-- `VITE_USE_MOCK_KPIS=true` provides mock MetricsSnapshot data.
-- `VITE_USE_MOCK_DECISIONS=true` provides a decision-log fixture.
-- `VITE_USE_MOCK_COMMANDS=true` provides command/ack demo messages.
-- `VITE_USE_MOCK_SIGNALS=true` provides intersection-state messages.
-- `VITE_USE_MOCK_HEALTH=true` provides demo health values.
-- `VITE_USE_MOCK_ALERTS=true` provides a UI-only congestion-alert fixture.
+### Interruptions and advisories
 
-The decision log, backend seed field, D08.08 alert contract, fallback-count
-endpoint, and verified fixed-time control integration are not available in
-this checkout. Fixtures do not replace these dependencies.
+A congested approach with a new observed vehicle can trigger a notice in
+the live summary and vehicle popup. A stale notice describes a past
+observation. Vehicle samples older than five seconds are marked stale and
+drop from the map after fifteen seconds. Check the signal labels and
+fresh KPI feed even when the WebSocket says Live. That label reports a
+socket connection. A broker interruption can still stop telemetry.
 
-## If data is missing or stale
-
-1. Check that the dashboard shows **Live** and the backend is healthy at
-   <http://127.0.0.1:8000/health>.
-2. If the header reports **Reconnecting** or **Stale data**, wait for the
-   backend/broker to recover and for new messages to arrive. Do not interpret
-   retained stale values as current.
-3. A healthy WebSocket does not guarantee every feed is active. Check each
-   panel's empty/error state and verify that the relevant MQTT producer is
-   running.
-4. For broker/backend restart testing, follow the
-   [manual kill-test checklist](./kill-test-checklist.md).
+[Candidate checks](candidate-checks.md) cover the presentation procedure,
+scope of each recovery test, backups and second-machine verification.

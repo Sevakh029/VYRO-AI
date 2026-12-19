@@ -30,14 +30,17 @@ export function useWebSocket(url: string) {
       if (stopped) return;
       const socket = new WebSocket(url);
       socketRef.current = socket;
+      const active = () => !stopped && socketRef.current === socket;
       socket.onopen = () => {
+        if (!active()) return;
         attempt = 0;
         dispatch({ type: "status", status: "open" });
       };
       socket.onerror = () => {
-        socket.close();
+        if (active()) socket.close();
       };
       socket.onmessage = (event) => {
+        if (!active()) return;
         try {
           const value: unknown = JSON.parse(event.data);
           dispatch({ type: "message", value, receivedAt: Date.now() });
@@ -46,7 +49,8 @@ export function useWebSocket(url: string) {
         }
       };
       socket.onclose = () => {
-        if (stopped) return;
+        if (!active()) return;
+        socketRef.current = null;
         dispatch({ type: "reconnecting" });
         const delay = Math.min(1000 * 2 ** attempt, 30000);
         attempt += 1;

@@ -120,15 +120,52 @@ The presentation demo uses the normal scenario, VYRO policy, and seed 102.
 It is configured in `sim/demo_mvp.json` and started with
 `scripts/start_mvp.ps1`.
 
-Seed 102 was selected because it has both the lowest VYRO waiting time
-(4.8578 s) and the lowest VYRO time loss (19.7446 s) among the completed
-five-seed normal D07 matrix. It improves fixed time in both KPIs:
+Seed 102 is the approved tuning seed. Each launch uses a separate route and
+tripinfo file under sim/output/mvp-startup. The 600-second presentation
+generates 300 vehicles at a two-second period and ends with trips in progress.
+Compare live arrivals over identical routes and observation windows.
 
-| KPI | Fixed | VYRO | VYRO change |
-| --- | ---: | ---: | ---: |
-| Waiting (s) | 6.3956 | 4.8578 | -24.0% |
-| Time loss (s) | 23.7539 | 19.7446 | -16.9% |
+The full comparison uses 900 seconds of demand and a drain period through
+1800 seconds. Each policy and seed must finish all 450 trips. Use only
+verified results/mvp/matrix.csv and aggregate.csv for these claims.
 
-The demo is 600 simulation seconds and uses the normal 2.0-second trip period.
-It generates `sim/output/mvp-normal-seed102.rou.xml` at startup. Seed 102 is
-one of the reserved tuning seeds and is not held out.
+## Checking the presentation window
+
+Generate the reference before starting the presentation. Use an empty
+reference directory on the same revision and preserve it with the run.
+
+~~~powershell
+python sim/generate_demo_routes.py --output-dir results/demo-check
+$routes = "results/demo-check/mvp-normal-seed102.rou.xml"
+python sim/experiment_runner.py --policy vyro --scenario normal --seed 102 --routes $routes --end 1800 --output results/demo-check
+~~~
+
+After a full launch, set $run to the new startup evidence directory and
+check run-info.json, the configured seed and plan, the smoke result and
+the final bridge tick. Compare the completed trips with the stored window.
+
+~~~powershell
+python -m sim.verify_demo results/demo-check/normal_vyro_seed102 $routes "$run/mvp-normal-seed102.rou.xml" "$run/tripinfo.xml"
+~~~
+
+The verifier compares arrival, duration, waiting time and time loss per ID.
+It cannot certify the host, presenter or release revision by itself.
+
+## Measured-flow check
+
+The frozen plan uses synthetic flow inputs. To measure approach entries
+in simulation time, run normal seed 102 with one-second steps and save
+SUMO FCD output. Keep this diagnostic outside the controller and live feeds.
+
+~~~powershell
+sumo -n sim/net/yerevan_v0.net.xml -r results/mvp/routes/normal_seed102.rou.xml --seed 102 --end 1800 --step-length 1 --time-to-teleport -1 --fcd-output results/demo-check/fcd.xml --summary-output results/demo-check/summary.xml
+python -m sim.webster_demands_from_fcd results/demo-check/fcd.xml results/demo-check/flows.json
+python sim/generate_fixed_time_plan.py sim/net/yerevan_v0.net.xml results/demo-check/flows.json results/demo-check/measured.add.xml --no-seed
+python sim/experiment_runner.py --policy fixed --scenario normal --seed 100 --end 1800 --routes results/mvp/routes/normal_seed100.rou.xml --additional-files results/demo-check/measured.add.xml --output results/demo-check/measured
+~~~
+
+The measured candidate failed at priority junction 629916541 on seed 100.
+Retain the failed result. A diagnostic using a 37-second minimum cycle
+recovers the frozen timings because that minimum binds. This does not
+establish approval for the constraint. Resolve the baseline with the
+simulation and controller owners before release.

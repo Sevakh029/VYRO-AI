@@ -93,6 +93,9 @@ class FakeLaneAPI:
         "approach_south_0": 4,
     }
 
+    def getLastStepHaltingNumber(self, lane_id: str) -> int:
+        return self.counts[lane_id] - 1
+
     def getLastStepVehicleNumber(self, lane_id: str) -> int:
         return self.counts[lane_id]
 
@@ -200,6 +203,27 @@ def test_installed_network_projection_converts_sumo_local_position_with_offset()
 
     assert latitude == pytest.approx(40.2075297, abs=1e-6)
     assert longitude == pytest.approx(44.4945618, abs=1e-6)
+
+
+def test_advisory_requires_observed_congestion_and_retries_failed_publish():
+    from vyro_backend.advisories import ADVISORY_TOPIC
+    from vyro_backend.schemas import VehicleAdvisory
+
+    client = FakeMQTTClient()
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)), client,
+        approach_speeds={"edge-1": 30.0},
+    )
+    bridge.connected = True
+    for tick, rc, expected in [(0, 0, 0), (9, 0, 0), (10, 1, 1), (11, 0, 2), (12, 0, 2)]:
+        client.publish_rc = rc
+        bridge.set_simulation_time(tick)
+        bridge.publish_positions(FakeTraCI())
+        rows = [p for p in client.published if p[0] == ADVISORY_TOPIC]
+        assert len(rows) == expected
+    alert = VehicleAdvisory.model_validate_json(rows[-1][1])
+    assert rows[-1][2] == 1 and alert.vehicle_id == "real-vehicle-1"
+    assert alert.advisory_type == "congestion" and "edge-1" in alert.message
 
 
 def test_bridge_publishes_valid_vehicle_state_when_connected() -> None:
@@ -385,6 +409,12 @@ def test_bridge_publishes_intersection_state_with_per_approach_detector_counts(
     assert state.phase_id == 2
     assert state.time_in_phase_s == 15.5
     assert state.detector_counts == {"approach_north": 5, "approach_south": 4}
+    from vyro_backend.adapters import intersection_to_state
+    from vyro_controller.estimator import estimate_state
+
+    assert estimate_state(intersection_to_state(state)).detector_counts == {
+        "approach_north_0": 1, "approach_north_1": 2, "approach_south_0": 3,
+    }
     assert state.timestamp == timestamp
 
 
@@ -586,6 +616,7 @@ def test_bridge_reverts_to_fixed_time_after_broker_stops(
     assert bridge.enforce_command_timeouts(now=105.1) == ("signal-1",)
     assert traci.trafficlight.program_calls == [("signal-1", "fixed-time")]
     assert bridge.enforce_command_timeouts(now=110) == ()
+    assert bridge.fallback_count == 1
     assert traci.trafficlight.program_calls == [("signal-1", "fixed-time")]
 
 
@@ -800,3 +831,94 @@ def test_sumo_tool_versions_use_distribution_metadata_when_missing(
             SimpleNamespace(),
             SimpleNamespace(),
         )
+
+
+def test_approach_alerts_use_sim_time_and_preserve_missing_observations() -> None:
+    client = FakeMQTTClient()
+    bridge = SumoMqttBridge(
+        NetworkProjection(lambda x, y: (44.492, 40.206)), client,
+        seed=102, scenario_label="normal", approach_speeds={"edge": 10},
+    )
+    bridge.connected = True
+    for tick, speed, active in [(0, 4, False), (9, 4, False), (10, 5, True),
+                                (11, None, True), (12, 5.8, True), (13, 6, False)]:
+        bridge.set_simulation_time(tick)
+        bridge.update_congestion({} if speed is None else {"edge": [speed]})
+        assert bridge.publish_metrics(FakeMetricsTraCI()) == 1
+        snapshot = MetricsSnapshot.model_validate_json(client.published[-1][1])
+        assert snapshot.seed == 102 and snapshot.scenario_label == "normal"
+        assert snapshot.congested_approaches == (["edge"] if active else [])
+        assert snapshot.observed_approaches == ([] if speed is None else ["edge"])
+
+
+def test_commands_and_timeouts_take_effect_before_advancing_simulation():
+    from sim.sumo_mqtt_bridge import advance_controlled_step
+
+    calls = []
+    bridge = SimpleNamespace(
+        pending_command_count=1,
+        process_pending_commands=lambda: calls.append("apply"),
+        enforce_command_timeouts=lambda: calls.append("fallback") or (),
+        set_active_operation=lambda _: None,
+    )
+    traci = SimpleNamespace(simulationStep=lambda: calls.append("advance"))
+    assert advance_controlled_step(bridge, traci, 5)[0] == 1
+    assert calls == ["apply", "fallback", "advance"]
+
+
+def test_signal_batch_requires_each_id_and_preserves_invalid_payloads():
+    from collections import deque
+    from threading import Condition
+
+    def command(signal):
+        return SignalCommand(
+            command_id=f"hold-{signal}", signal_id=signal, phase=0, hold_s=5,
+            reason="hold", ts_utc=datetime.now(UTC)
+        ).model_dump_json(by_alias=True).encode()
+
+    queue = deque([command("a"), command("a"), b"bad"])
+    bridge = SimpleNamespace(
+        connected=True,
+        signal_approach_lanes={"a": {}, "b": {}},
+        _pending_commands_lock=Condition(),
+        _pending_commands=queue,
+    )
+    assert not SumoMqttBridge.wait_for_signal_batch(bridge, 0.001)
+    queue.append(command("b"))
+    assert SumoMqttBridge.wait_for_signal_batch(bridge, 0)
+    assert len(queue) == 4
+    bridge.connected = False
+    assert not SumoMqttBridge.wait_for_signal_batch(bridge, 0)
+
+
+@pytest.mark.parametrize("phase,elapsed,hold", [
+    (0,1,5), (0,100,21), (1,1,1), (2,1,1),
+])
+def test_duration_rejected_before_traci_mutation(phase,elapsed,hold):
+    bridge = SumoMqttBridge(NetworkProjection(lambda x, y: (44.492, 40.206)), FakeMQTTClient())
+    api = FakePhaseTraCI()
+    api.trafficlight.phase = phase
+    api.trafficlight.getSpentDuration = lambda _: elapsed
+    cmd = SignalCommand(signal_id="11144080253", command_id="short", phase=phase, hold_s=hold,
+                        ts_utc=datetime.now(UTC),reason="test")
+    assert not bridge.apply_phase_command(api,cmd)["applied"]
+    assert not api.trafficlight.calls and not api.trafficlight.duration_calls
+
+
+def test_stale_and_duplicate_commands_cannot_reset_fallback():
+    from datetime import timedelta
+
+    bridge = SumoMqttBridge(NetworkProjection(lambda x, y: (44.492, 40.206)), FakeMQTTClient(),
+                            command_timeout_seconds=5)
+    api = FakePhaseTraCI()
+    now = datetime.now(UTC)
+    cmd = SignalCommand(signal_id="11144080253",command_id="one",phase=0,hold_s=5,
+                        ts_utc=now,reason="test")
+    assert not bridge.apply_phase_command(api,cmd,now+timedelta(seconds=5))["applied"]
+    assert bridge.apply_phase_command(api,cmd,now)["applied"]
+    applied = dict(bridge._last_valid_command_at)
+    assert not bridge.apply_phase_command(api,cmd,now)["applied"]
+    older = cmd.model_copy(update={"command_id":"delayed","ts_utc":now-timedelta(seconds=1)})
+    assert not bridge.apply_phase_command(api,older,now)["applied"]
+    assert bridge._last_valid_command_at == applied
+    assert len(api.trafficlight.duration_calls)==1

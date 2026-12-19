@@ -47,3 +47,19 @@ def test_live_headless_parity_rejects_metric_difference(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="parity mismatch for waiting"):
         compare_metrics(headless, live)
+
+
+@pytest.mark.parametrize("invalid", [float("inf"), float("nan"), -1.0])
+def test_parity_does_not_accept_invalid_tolerance(tmp_path, invalid):
+    with pytest.raises(ValueError, match="tolerance"):
+        compare_metrics(tmp_path / "a", tmp_path / "b", absolute_tolerance=invalid)
+
+
+def test_parity_rejects_fractional_arrivals(tmp_path):
+    headless = tmp_path / "headless.csv"
+    live = tmp_path / "live.xml"
+    _write_metrics(headless)
+    _write_tripinfo(live)
+    headless.write_text(headless.read_text().replace(",60", ",60.5"))
+    with pytest.raises(ValueError, match="fractional"):
+        compare_metrics(headless, live)

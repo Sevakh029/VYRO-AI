@@ -92,3 +92,28 @@ def test_connection_state_tracks_connect_and_disconnect() -> None:
         None,
     )
     assert subscriber.connected is False
+
+
+def test_mqtt_ready_only_after_matching_successful_subscription() -> None:
+    sub = MQTTSubscriber()
+    client = SimpleNamespace(subscribe=lambda *a, **k: (0, 7))
+    ok = SimpleNamespace(is_failure=False)
+    rejected = SimpleNamespace(is_failure=True)
+    sub._on_connect(client, None, None, ok, None)
+    assert sub.connected and not sub.ready
+    sub._on_subscribe(client, None, 9, [ok], None)
+    assert not sub.ready
+    sub._on_subscribe(client, None, 7, [rejected], None)
+    assert not sub.ready
+    sub._on_connect(client, None, None, ok, None)
+    sub._on_subscribe(client, None, 7, [ok], None)
+    assert sub.ready
+    sub._on_disconnect(client, None, None, rejected, None)
+    assert not sub.ready
+
+
+def test_latest_entity_cache_is_bounded_by_recent_use_per_topic() -> None:
+    store = LatestMessageStore(max_entities=2)
+    for entity in ("a", "b", "a", "c"):
+        store.put("vehicles", entity.encode(), entity)
+    assert set(store.get_entities("vehicles")) == {"a", "c"}

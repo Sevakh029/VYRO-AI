@@ -21,6 +21,7 @@ class SystemState:
     timestamp: datetime
     schema_version: str = "0.2"
     phase_wait_s: dict[int, float] = field(default_factory=dict)
+    lane_queue_counts: dict[str, int] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.intersection_id, str) or not self.intersection_id.strip():
@@ -54,6 +55,14 @@ class SystemState:
                 raise ValueError("detector counts must be non-negative integers")
             normalized_counts[normalized_id] = count
         object.__setattr__(self, "detector_counts", normalized_counts)
+        if self.lane_queue_counts is not None:
+            if any(
+                not isinstance(lane, str) or not lane.strip() or lane != lane.strip()
+                or type(count) is not int or count < 0
+                for lane, count in self.lane_queue_counts.items()
+            ):
+                raise ValueError("invalid lane queue counts")
+            object.__setattr__(self, "lane_queue_counts", dict(self.lane_queue_counts))
         normalized_waits: dict[int, float] = {}
         for phase, wait_s in self.phase_wait_s.items():
             if (

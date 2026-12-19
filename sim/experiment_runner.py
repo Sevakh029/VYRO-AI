@@ -19,6 +19,18 @@ except ImportError:
     from headless_runner import run_headless, write_metrics
 
 
+EXPERIMENT_SOURCES = (
+    "sim/experiment_runner.py",
+    "sim/headless_runner.py",
+    "sim/tripinfo_to_metrics.py",
+    "sim/run_tuning_matrix.py",
+    "sim/sumo_tools.py",
+    *(f"controller/src/vyro_controller/{module}.py" for module in (
+        "decide", "pressure", "safety", "sumo_config", "estimator", "state", "types", "seeds"
+    )),
+)
+
+
 def git_revision(root: Path) -> str:
     result = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -138,15 +150,7 @@ def run_experiment(
         else None
     )
     write_metrics(run_dir / "metrics.csv", metrics)
-    source_files = (
-        root / "sim" / "experiment_runner.py",
-        root / "sim" / "headless_runner.py",
-        root / "sim" / "tripinfo_to_metrics.py",
-        root / "controller" / "src" / "vyro_controller" / "decide.py",
-        root / "controller" / "src" / "vyro_controller" / "pressure.py",
-        root / "controller" / "src" / "vyro_controller" / "safety.py",
-        root / "controller" / "src" / "vyro_controller" / "sumo_config.py",
-    )
+    source_files = tuple(root / name for name in EXPERIMENT_SOURCES)
     rerun_command = (
         f'python sim/experiment_runner.py --policy {policy} '
         f'--scenario {scenario} --seed {seed} --end {end_s} '
@@ -226,7 +230,7 @@ def run_experiment_matrix(
     records: list[dict[str, object]] = []
     for seed in seeds:
         routes_file = Path(
-            routes_template.format(seed=seed, scenario=scenario)
+            routes_template.replace("{seed}", str(seed)).replace("{scenario}", scenario)
         ).resolve()
         for policy in policies:
             records.append(

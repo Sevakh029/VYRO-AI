@@ -12,11 +12,11 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
-from threading import Event, Lock, Thread, get_ident
+from threading import Condition, Event, Lock, Thread, get_ident
 from time import monotonic, sleep
 from typing import Any
 
@@ -25,6 +25,7 @@ from paho.mqtt.enums import CallbackAPIVersion
 from paho.mqtt.properties import Properties
 from paho.mqtt.reasoncodes import ReasonCode
 from pydantic import ValidationError
+from vyro_backend.advisories import ADVISORY_TOPIC, CongestionAdvisoryAgent
 from vyro_backend.schemas import (
     ControllerAck,
     IntersectionState,
@@ -33,7 +34,10 @@ from vyro_backend.schemas import (
     VehicleState,
 )
 from vyro_backend.timestamps import utc_now
-from vyro_controller.safety import SignalSafety, validate_action
+from vyro_controller.command_guard import validate_command
+from vyro_controller.congestion import CongestionDetector
+from vyro_controller.safety import SignalSafety
+from vyro_controller.seeds import TUNING_SEEDS
 from vyro_controller.state import Action as StateAction
 from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
@@ -160,9 +164,20 @@ class SumoMqttBridge:
         metrics_window_size: int = 60,
         command_timeout_seconds: float = 30.0,
         clock: Callable[[], float] = monotonic,
+        seed: int | None = None,
+        scenario_label: str | None = None,
+        approach_speeds: dict[str, float] | None = None,
     ) -> None:
         if not math.isfinite(command_timeout_seconds) or command_timeout_seconds <= 0:
             raise ValueError("command_timeout_seconds must be finite and greater than zero")
+        self.seed = seed
+        self.scenario_label = scenario_label
+        self.fallback_count = 0
+        self.approach_speeds = approach_speeds or {}
+        self.detector = CongestionDetector()
+        self.advisory_agent = CongestionAdvisoryAgent()
+        self.congested: list[str] = []
+        self.observed: list[str] = []
         self.projection = projection
         self.client = client
         self.vehicle_type = vehicle_type
@@ -184,9 +199,10 @@ class SumoMqttBridge:
         ) = _load_signals_config(Path(signals_file))
         self._traci: Any | None = None
         self._pending_commands: deque[bytes] = deque()
-        self._pending_commands_lock = Lock()
+        self._pending_commands_lock = Condition()
         self._fixed_programs: dict[str, str] = {}
         self._last_valid_command_at: dict[str, float] = {}
+        self._last_applied: dict[str, tuple[datetime, str]] = {}
         self._commanded_signals: set[str] = set()
         self._simulation_time = 0.0
         self._active_operation = "initializing"
@@ -430,6 +446,7 @@ class SumoMqttBridge:
             payload = bytes(message.payload)
             with self._pending_commands_lock:
                 self._pending_commands.append(payload)
+                self._pending_commands_lock.notify_all()
                 depth = len(self._pending_commands)
             self._record_callback("command_received", started, queue_depth=depth)
 
@@ -494,6 +511,29 @@ class SumoMqttBridge:
         self._last_valid_command_at = {
             signal_id: now for signal_id in self.signals
         }
+
+    def wait_for_signal_batch(self, timeout_s: float) -> bool:
+        """Allow a bounded interval for all signals, without consuming or applying commands."""
+        expected = set(self.signal_approach_lanes)
+        if not expected or not self.connected:
+            return False
+
+        def complete() -> bool:
+            if len(self._pending_commands) < len(expected):
+                return False
+            pending = set()
+            for payload in self._pending_commands:
+                try:
+                    command = SignalCommand.model_validate_json(payload)
+                except ValidationError:
+                    continue  # The regular handler still sees and rejects the payload.
+                pending.add(command.signal_id)
+                if expected <= pending:
+                    return True
+            return False
+
+        with self._pending_commands_lock:
+            return self._pending_commands_lock.wait_for(complete, timeout_s)
 
     def process_pending_commands(self) -> int:
         processed = 0
@@ -598,13 +638,19 @@ class SumoMqttBridge:
                 timestamp=command.ts_utc,
                 hold_s=command.hold_s,
             )
-            decision = validate_action(action, state, safety_config)
+            decision = validate_command(action, state, safety_config)
             if not decision.accepted:
                 return self._publish_rejection(
                     command,
                     decision.reason,
                     timestamp,
                 )
+            age = ((timestamp or utc_now()) - command.ts_utc).total_seconds()
+            if abs(age) >= self.command_timeout_seconds:
+                return self._publish_rejection(command, "outside command time window", timestamp)
+            previous = self._last_applied.get(signal_id)
+            if previous and (command.ts_utc <= previous[0] or command.command_id == previous[1]):
+                return self._publish_rejection(command, "duplicate or older command", timestamp)
 
         current_phase = self._traci_query(
             "trafficlight.getPhase",
@@ -614,6 +660,7 @@ class SumoMqttBridge:
         if current_phase != command.phase:
             traci.trafficlight.setPhase(signal_id, command.phase)
         traci.trafficlight.setPhaseDuration(signal_id, command.hold_s)
+        self._last_applied[signal_id] = (command.ts_utc, command.command_id)
         self._last_valid_command_at[signal_id] = self._clock()
         self._commanded_signals.add(signal_id)
         return self._publish_ack(
@@ -637,6 +684,7 @@ class SumoMqttBridge:
                 self.set_active_operation("signal_timeout_enforcement")
                 self._traci.trafficlight.setProgram(signal_id, fixed_program)
                 self._commanded_signals.remove(signal_id)
+                self.fallback_count += 1
                 reverted.append(signal_id)
         self.set_active_operation("bridge_tick")
         return tuple(sorted(reverted))
@@ -677,11 +725,27 @@ class SumoMqttBridge:
             "reason": reason,
         }
 
+    def update_congestion(self, samples: dict[str, list[float]]) -> None:
+        """Evaluate once per simulated second, independently of MQTT and wall-clock latency."""
+        now = datetime.fromtimestamp(self._simulation_time, UTC)
+        self.congested = []
+        self.observed = []
+        for edge, limit in self.approach_speeds.items():
+            speeds = samples.get(edge)
+            ratio = None
+            if speeds and limit > 0:
+                self.observed.append(edge)
+                ratio = sum(speeds) / len(speeds) / limit
+            if self.detector.update(edge, ratio, now):
+                self.congested.append(edge)
+
     def publish_positions(self, traci: Any, timestamp: datetime | None = None) -> int:
         if not self.connected:
             return 0
         started = monotonic()
         self.set_active_operation("vehicle_position_publishing")
+        samples: dict[str, list[float]] = {}
+        approaches: dict[str, VehicleState] = {}
         published = 0
         current_timestamp = timestamp or utc_now()
         vehicle_ids = self._traci_query(
@@ -726,12 +790,22 @@ class SumoMqttBridge:
                 vehicle_type=self.vehicle_type,
                 edge_id=edge_id if edge_id and not edge_id.startswith(":") else None,
             )
+            if edge_id in self.approach_speeds:
+                samples.setdefault(edge_id, []).append(state.speed_mps)
+                approaches[vehicle_id] = state
             result = self._mqtt_publish(
                 VEHICLE_STATE_TOPIC,
                 state.model_dump_json(by_alias=True),
             )
             if getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS) == mqtt.MQTT_ERR_SUCCESS:
                 published += 1
+        self.update_congestion(samples)
+        active = set(self.observed).intersection(self.congested)
+        for alert in self.advisory_agent.pending(list(approaches.values()), active):
+            result = self._mqtt_publish(ADVISORY_TOPIC, alert.model_dump_json(by_alias=True))
+            edge = approaches[alert.vehicle_id].edge_id
+            if edge and getattr(result, "rc", mqtt.MQTT_ERR_SUCCESS) == mqtt.MQTT_ERR_SUCCESS:
+                self.advisory_agent.sent(alert.vehicle_id, edge)
         logger.info(
             "bridge_stage stage=vehicle_positions elapsed_ms=%.3f vehicles=%d published=%d "
             "queue_depth=%d",
@@ -775,6 +849,15 @@ class SumoMqttBridge:
                 ),
                 time_in_phase_s=elapsed_phase_seconds(traci, signal_id),
                 detector_counts=detector_counts,
+                lane_queue_counts={
+                    lane: self._traci_query(
+                        "lane.getLastStepHaltingNumber",
+                        traci.lane.getLastStepHaltingNumber,
+                        lane,
+                    )
+                    for lanes in approach_lanes.values()
+                    for lane in lanes
+                },
                 timestamp=current_timestamp,
             )
             result = self._mqtt_publish(
@@ -912,6 +995,11 @@ class SumoMqttBridge:
 
         snapshot = MetricsSnapshot(
             vehicle_count=len(vehicle_ids),
+            seed=self.seed,
+            scenario_label=self.scenario_label,
+            fallback_count=self.fallback_count,
+            congested_approaches=self.congested if self.approach_speeds else None,
+            observed_approaches=self.observed if self.approach_speeds else None,
             mean_speed_mps=mean_speed,
             stopped_vehicle_count=stopped_vehicle_count,
             mean_waiting_time_s=mean_waiting,
@@ -986,6 +1074,29 @@ def validate_sumo_tool_versions(sumo_binary: Path, traci: Any, sumolib: Any) -> 
     return binary_version
 
 
+def advance_controlled_step(bridge: SumoMqttBridge, traci, command_timeout: float):
+    """Apply the last observation's commands before SUMO advances its phase clock."""
+    queue_before = bridge.pending_command_count
+    command_started = monotonic()
+    bridge.process_pending_commands()
+    command_elapsed = monotonic() - command_started
+    timeout_started = monotonic()
+    bridge.set_active_operation("signal_timeout_enforcement")
+    reverted_signals = bridge.enforce_command_timeouts()
+    timeout_elapsed = monotonic() - timeout_started
+    for signal_id in reverted_signals:
+        print(
+            f"No valid command for {command_timeout:g}s; "
+            f"signal {signal_id} returned to fixed-time program "
+            f"fallback_utc={utc_now().isoformat()}",
+            flush=True,
+        )
+    bridge.set_active_operation("simulationStep")
+    started = monotonic()
+    traci.simulationStep()
+    return queue_before, command_elapsed, timeout_elapsed, monotonic() - started
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -998,6 +1109,9 @@ def main() -> None:
     parser.add_argument("--sumo-home", default=os.getenv("SUMO_HOME"))
     parser.add_argument("--host", default=os.getenv("MQTT_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.getenv("MQTT_PORT", "1883")))
+    parser.add_argument("--scenario-label", choices=("normal", "heavy"))
+    parser.add_argument("--seed", type=int, choices=TUNING_SEEDS)
+    parser.add_argument("--additional-files", type=Path)
     parser.add_argument("--step-length", type=float, default=1.0)
     parser.add_argument(
         "--end",
@@ -1009,6 +1123,11 @@ def main() -> None:
         type=float,
         default=0.0,
         help="wall-clock seconds to wait after each simulation step",
+    )
+    parser.add_argument(
+        "--await-signal-batch",
+        action="store_true",
+        help="give the all-signal demo controller bounded time to finish each batch",
     )
     parser.add_argument(
         "--tripinfo-output",
@@ -1064,7 +1183,16 @@ def main() -> None:
         client,
         signals_file=args.signals,
         command_timeout_seconds=args.command_timeout,
+        seed=args.seed,
+        scenario_label=args.scenario_label,
     )
+    if not bridge.signals or set(bridge.signal_safety_configs) != set(bridge.signals):
+        raise ValueError("Live operation requires complete timing and clearance for every signal")
+    bridge.approach_speeds = {
+        edge: network.getEdge(edge).getSpeed()
+        for approaches in bridge.signal_approach_lanes.values()
+        for edge in approaches
+    }
     client.on_connect = bridge.on_connect
     client.on_disconnect = bridge.on_disconnect
     client.on_message = bridge.on_message
@@ -1089,6 +1217,12 @@ def main() -> None:
             "--step-length", str(args.step_length),
             "--start",
         ]
+        if args.seed is not None:
+            sumo_arguments.extend(["--seed", str(args.seed)])
+        if args.additional_files is not None:
+            if not args.additional_files.is_file():
+                raise FileNotFoundError(args.additional_files)
+            sumo_arguments.extend(["--additional-files", str(args.additional_files)])
         if args.end is not None:
             sumo_arguments.extend(["--end", str(args.end)])
         if args.tripinfo_output is not None:
@@ -1103,10 +1237,9 @@ def main() -> None:
         ) > 0:
             bridge.reset_tick_metrics()
             tick_started = monotonic()
-            bridge.set_active_operation("simulationStep")
-            simulation_step_started = monotonic()
-            traci.simulationStep()
-            simulation_step_elapsed = monotonic() - simulation_step_started
+            queue_before, command_elapsed, timeout_elapsed, simulation_step_elapsed = (
+                advance_controlled_step(bridge, traci, args.command_timeout)
+            )
             bridge.set_active_operation("simulation.getTime")
             simulation_time = float(
                 bridge._traci_query(
@@ -1122,22 +1255,9 @@ def main() -> None:
                     end_reached=True,
                 )
                 break
-            queue_before = bridge.pending_command_count
-            command_started = monotonic()
-            bridge.process_pending_commands()
-            command_elapsed = monotonic() - command_started
-            timeout_started = monotonic()
-            bridge.set_active_operation("signal_timeout_enforcement")
-            reverted_signals = bridge.enforce_command_timeouts()
-            timeout_elapsed = monotonic() - timeout_started
-            for signal_id in reverted_signals:
-                print(
-                    f"No valid command for {args.command_timeout:g}s; "
-                    f"signal {signal_id} returned to fixed-time program "
-                    f"fallback_utc={utc_now().isoformat()}",
-                    flush=True,
-                )
             positions_started = monotonic()
+            if not bridge.connected:
+                bridge.update_congestion({})
             position_count = bridge.publish_positions(traci)
             positions_elapsed = monotonic() - positions_started
             intersections_started = monotonic()
@@ -1163,6 +1283,9 @@ def main() -> None:
             if args.realtime_delay:
                 bridge.set_active_operation("realtime_delay")
                 sleep(args.realtime_delay)
+            if args.await_signal_batch and intersection_count:
+                bridge.set_active_operation("wait_for_signal_batch")
+                bridge.wait_for_signal_batch(min(0.5, args.command_timeout * 0.05))
     finally:
         try:
             if traci_started:

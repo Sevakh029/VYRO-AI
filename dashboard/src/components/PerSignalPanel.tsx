@@ -119,7 +119,7 @@ export function PerSignalPanel({
             const elapsed =
               timeInPhase === null
                 ? "—"
-                : `${Math.max(0, Math.floor(timeInPhase + Math.max(0, (now - (intersections[signalId]?.lastUpdated ?? now)) / 1000)))} s`;
+                : `${Math.max(0, Math.floor(timeInPhase))} s`;
 
             return (
               <article className="per-signal-card" key={signalId}>

@@ -260,3 +260,15 @@ def test_schema_models_reject_naive_timestamps(model: type, example_name: str) -
 
     with pytest.raises(ValidationError, match="timezone-aware UTC"):
         model.model_validate(payload)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("phase", True),("time_in_phase_s",False),("detector_counts",{"id":-1}),
+    ("detector_counts",{"id":True}),("detector_counts",{" ":1}),
+    ("lane_queue_counts",{"a":1," a":0}),("lane_queue_counts",{"a":"1"}),
+])
+def test_bad_observation_fails_before_control_loop(field,value):
+    data = dict(signal_id="demo", phase=0, time_in_phase_s=1, ts_utc=UTC_TIMESTAMP)
+    data[field]=value
+    with pytest.raises(ValidationError):
+        IntersectionState(**data)

@@ -14,7 +14,7 @@ contracts. MQTT payloads are UTF-8 JSON, use `schema_version`, and use the
 | `vyro/v1/controller/ack` | bridge -> backend | `ControllerAck` |
 | `vyro/v1/vehicle/advisory` | backend/agent -> vehicle/dashboard | `VehicleAdvisory` |
 | `vyro/v1/preemption/request` | controller -> bridge | `PreemptionRequest` |
-| `vyro/v1/metrics/snapshot` | backend -> dashboard | `MetricsSnapshot` |
+| `vyro/v1/metrics/snapshot` | bridge -> backend -> dashboard | `MetricsSnapshot` |
 
 ## WebSocket events
 
@@ -106,3 +106,43 @@ road-edge identifier for the vehicle's current road. Internal junction edges
 may omit it. When present, the backend validates that the identifier exists in
 the selected network geometry and that the observed position is within 35 m of
 that edge.
+
+## Local MVP changes pending team review
+
+Existing v0.2 fields and topics remain. Consumers that forbid unknown fields
+need the matching schema update before the new bridge starts.
+
+- IntersectionState.detector_counts remains vehicle counts per approach.
+  Optional lane_queue_counts carries halting counts by incoming lane.
+- Optional MetricsSnapshot fields include seed, scenario_label and
+  fallback_count. The latter increments once per actual signal reversion
+  during this bridge process. Backend timeout counts are separate.
+- observed_approaches and congested_approaches are optional arrays of edge
+  IDs. The bridge uses a speed ratio below 0.5 for ten simulation seconds
+  and a 0.6 recovery threshold. A missing observation interrupts dwell
+  and marks retained alerts stale. Absent data cannot prove zero alerts.
+- Controller decisions expose decisions[].action.phase_id. Check applied
+  acknowledgements before describing a proposed phase as applied. The
+  dashboard acknowledgement rate covers the observed command history.
+  It includes explicit negative acknowledgements.
+- Vehicle advisories are keyed by vehicle_id and ordered by timestamp.
+  The UI marks stale data independently of backend message validation.
+
+
+## Command delivery checks
+
+A phase is a nonnegative JSON integer. A hold is a positive finite JSON number.
+The acknowledgement's applied field is a JSON boolean. Detector and lane
+counts must be nonnegative integers with nonempty, unpadded IDs. The live
+bridge requires a complete safety program for every signal. A duration replaces
+the remaining phase time. The backend and bridge independently reject holds
+that would cut short minimum green or clearance, or exceed maximum green.
+Commands outside the configured timeout window, older timestamps and repeated
+last command IDs cannot refresh the fallback deadline. An acknowledgement
+with a different signal, phase or hold leaves the real command pending.
+
+See [final verification](final-verification.md) for the isolated campaign.
+The approved source program exports 81 s green as its controller minimum.
+A single static green of the same length reproduced the controller on all
+ten tuning seeds in the first diagnostic geometry trial. Do not claim
+traffic-responsive phase selection or measured field improvement.

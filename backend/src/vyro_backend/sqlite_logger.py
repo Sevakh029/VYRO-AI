@@ -54,6 +54,9 @@ class SQLiteMessageLogger:
             thread_name_prefix="vyro-sqlite-logger",
         )
         self._closed = False
+        # Only the single executor worker touches this handle. Synchronous
+        # callers retain independently owned connections.
+        self._batch_connection: sqlite3.Connection | None = None
         self.last_error: str | None = None
         self._initialized = False
         self._initialization_lock = Lock()
@@ -151,6 +154,16 @@ class SQLiteMessageLogger:
                         raise RuntimeError("Unable to enqueue SQLite message") from exc
                     item.future.set_exception(exc)
 
+    def _close_writer(self) -> None:
+        connection, self._batch_connection = self._batch_connection, None
+        if connection is not None:
+            connection.close()
+
+    def _writer(self) -> sqlite3.Connection:
+        if self._batch_connection is None:
+            self._batch_connection = sqlite3.connect(self.database_path, timeout=5)
+        return self._batch_connection
+
     def _flush_write_batch(self) -> None:
         sleep(0.01)
         while True:
@@ -168,7 +181,9 @@ class SQLiteMessageLogger:
             message_batch = all(item.message_record is not None for item in batch)
             try:
                 self.initialize()
-                with self._write_connection(None) as connection:
+                # Commit each batch independently. Reopening the last WAL
+                # connection per batch forces repeated close-time checkpoints.
+                with self._writer() as connection:
                     connection.execute("BEGIN")
                     if message_batch:
                         self._write_message_batch(connection, batch, results)
@@ -204,6 +219,7 @@ class SQLiteMessageLogger:
                                 if use_savepoints:
                                     connection.execute(f"RELEASE {savepoint}")
             except Exception as exc:
+                self._close_writer()
                 if use_savepoints:
                     for index, failure in enumerate(failures):
                         if failure is None:
@@ -889,12 +905,15 @@ class SQLiteMessageLogger:
         }
 
     def close(self) -> None:
-        if self._closed:
-            return
         with self._queue_condition:
+            if self._closed:
+                return
             self._closed = True
             self._queue_condition.notify_all()
-        self._executor.shutdown(wait=True, cancel_futures=False)
+            executor = self._executor
+            closed = executor.submit(self._close_writer)
+        executor.shutdown(wait=True, cancel_futures=False)
+        closed.result()
 
     @staticmethod
     def _extract_schema_version(payload: bytes) -> str | None:

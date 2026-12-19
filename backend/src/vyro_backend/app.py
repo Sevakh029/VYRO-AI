@@ -111,7 +111,7 @@ class ScenarioRequest(BaseModel):
 async def health() -> dict[str, str]:
     return {
         "status": "ok",
-        "mqtt_connected": str(mqtt_subscriber.connected).lower(),
+        "mqtt_connected": str(mqtt_subscriber.ready).lower(),
     }
 
 
@@ -156,7 +156,8 @@ async def scenario(request: ScenarioRequest) -> dict[str, object]:
         status = "stopped"
         orchestrator.stop()
         traffic_state.reset()
-        acknowledgement_bus.close()
+        # A scenario reset cannot retract commands already sent. Keep their
+        # correlation and timers until the matching ack or normal timeout.
         request.policy = "fixed"
     elif request.action == "stop":
         orchestrator.stop()

@@ -2,7 +2,7 @@ import logging
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from typing import Protocol
 
@@ -50,7 +50,12 @@ class CommandBus:
         ack_logger: Callable[[ControllerAck], object] | None = None,
         status_callback: Callable[[dict[str, object]], object] | None = None,
         latency_observer: Callable[[float], None] | None = None,
+        history_limit: int = 10_000,
     ) -> None:
+        if history_limit <= 0:
+            raise ValueError("history_limit must be positive")
+        self._history_limit = history_limit
+        self._finished: OrderedDict[str, None] = OrderedDict()
         if timeout_s <= 0:
             raise ValueError("timeout_s must be positive")
         self.publisher = publisher
@@ -76,6 +81,19 @@ class CommandBus:
             status.setdefault("signal_id", acknowledgement.get("signal_id"))
         status.setdefault("schema_version", "0.2")
         status.setdefault("ts_utc", utc_now().isoformat())
+        command_id = status.get("command_id")
+        if isinstance(command_id, str) and status["status"] != "pending":
+            # SQLite is the durable log. Bound only the in-memory correlation
+            # history, never the set of commands awaiting their first outcome.
+            with self._lock:
+                if command_id not in self.pending:
+                    self._finished[command_id] = None
+                    if len(self._finished) > self._history_limit:
+                        oldest, _ = self._finished.popitem(last=False)
+                        self.statuses.pop(oldest, None)
+                        self.acks.pop(oldest, None)
+                        self._seen_ack_ids.discard(oldest)
+                        self._published_at.pop(oldest, None)
         if self.status_callback is not None:
             started = time.monotonic()
             try:
@@ -108,19 +126,19 @@ class CommandBus:
             ts_utc=utc_now(),
             schema_version="0.2",
         )
+        timer = threading.Timer(self.timeout_s, self._fallback, args=(command.command_id,))
         with self._lock:
             self.pending[command.command_id] = command
-            self.statuses[command.command_id] = {
+            pending_status = self.statuses[command.command_id] = {
                 "status": "pending",
                 "command_id": command.command_id,
                 "signal_id": command.signal_id,
                 "topic": "vyro/v1/controller/ack",
             }
-        timer = threading.Timer(self.timeout_s, self._fallback, args=(command.command_id,))
-        with self._lock:
             self._timers[command.command_id] = timer
-        timer.start()
+        self._publish_status(pending_status)
         self._published_at[command.command_id] = time.monotonic()
+        timer.start()
         try:
             publish_started = time.monotonic()
             result = self.publisher(command)
@@ -153,7 +171,6 @@ class CommandBus:
                 self.command_logger(command)
             except Exception:
                 logger.exception("Failed to log published command %s", command.command_id)
-        self._publish_status(self.statuses[command.command_id])
         return command
 
     def publish_batch(self, commands: list[dict[str, object]]) -> list[SignalCommand]:
@@ -197,7 +214,23 @@ class CommandBus:
             except Exception:
                 logger.exception("Failed to log acknowledgment %s", ack.command_id)
         with self._lock:
-            if ack.command_id in self._seen_ack_ids:
+            pending = self.pending.get(ack.command_id)
+            mismatch = pending is not None and (
+                ack.signal_id != pending.signal_id
+                or ack.phase != pending.phase
+                or ack.hold_s != pending.hold_s
+            )
+            duplicate = ack.command_id in self._seen_ack_ids
+            if mismatch:
+                # Keep the real command and its timer alive until a matching reply arrives.
+                status = {
+                    "status": "pending",
+                    "command_id": ack.command_id,
+                    "signal_id": pending.signal_id,
+                    "reason": "ignored acknowledgment with mismatched fields",
+                    "topic": "vyro/v1/controller/ack",
+                }
+            elif duplicate:
                 status = {
                     "status": "duplicate",
                     "reason": "duplicate acknowledgement ignored",
@@ -205,13 +238,19 @@ class CommandBus:
                     "topic": "vyro/v1/controller/ack",
                 }
                 self.statuses[ack.command_id] = status
-                logger.warning("Received duplicate acknowledgment %s", ack.command_id)
-                self._publish_status(status)
-                return False
-            self._seen_ack_ids.add(ack.command_id)
-            command = self.pending.pop(ack.command_id, None)
-            timer = self._timers.pop(ack.command_id, None)
-            self.acks[ack.command_id] = ack
+            else:
+                self._seen_ack_ids.add(ack.command_id)
+                command = self.pending.pop(ack.command_id, None)
+                timer = self._timers.pop(ack.command_id, None)
+                self.acks[ack.command_id] = ack
+        if mismatch:
+            logger.error("Acknowledgment fields do not match command %s", ack.command_id)
+            self._publish_status(status)
+            return False
+        if duplicate:
+            logger.warning("Received duplicate acknowledgment %s", ack.command_id)
+            self._publish_status(status)
+            return False
         if timer is not None:
             timer.cancel()
         published_at = self._published_at.pop(ack.command_id, None)
@@ -266,27 +305,6 @@ class CommandBus:
             self._publish_status(self.statuses[ack.command_id])
             return False
         prior_status = self.statuses.get(ack.command_id)
-        if (
-            ack.signal_id != command.signal_id
-            or ack.phase != command.phase
-            or ack.hold_s != command.hold_s
-        ):
-            self.statuses[ack.command_id] = {
-                "status": "rejected",
-                "reason": "acknowledgment fields do not match the command",
-                "ack": ack.model_dump(mode="json", by_alias=True),
-                "topic": "vyro/v1/controller/ack",
-            }
-            logger.error(
-                "Acknowledgment %s does not match command %s",
-                ack.command_id,
-                command.command_id,
-            )
-            mismatch_status = self.statuses[ack.command_id]
-            mismatch_status["command_id"] = ack.command_id
-            mismatch_status["signal_id"] = ack.signal_id
-            self._publish_status(mismatch_status)
-            return False
         status = "applied" if ack.applied else "rejected"
         if prior_status is not None and prior_status.get("status") == "timeout":
             status = "delayed_applied" if ack.applied else "delayed_rejected"
@@ -316,7 +334,7 @@ class CommandBus:
             self._timers.pop(command_id, None)
             if command is not None:
                 self.fallback_count += 1
-                self.statuses[command_id] = {
+                timeout_status = self.statuses[command_id] = {
                     "status": "timeout",
                     "reason": "acknowledgment timeout",
                     "command_id": command_id,
@@ -326,7 +344,7 @@ class CommandBus:
                     "topic": "vyro/v1/controller/ack",
                 }
         if command is not None:
-            self._publish_status(self.statuses[command_id])
+            self._publish_status(timeout_status)
             logger.warning(
                 "Command %s timed out; signal %s must revert to fixed time",
                 command_id,

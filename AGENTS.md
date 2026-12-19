@@ -37,42 +37,18 @@ Use the `vyro/v1/#` namespace and JSON UTF-8 payloads.
 
 ## Dashboard Contracts and Boundaries
 
-D11.07's final contract set is not present in the repository. The following
-records the current implementation only; it is not a new schema freeze.
+Use docs/contracts.md and docs/topics.md for the current integration.
+The additive fields still need team review before freeze.
 
-- The dashboard is a read-only client of backend WebSocket/HTTP APIs and
-  user-selected source CSVs. It must not publish MQTT messages or read SUMO,
-  TraCI, or simulator ground truth.
-- The backend `/ws` currently forwards validated messages from
-  `vyro/v1/vehicle/state`, `vyro/v1/intersection/state`,
-  `vyro/v1/controller/command`, `vyro/v1/controller/ack`,
-  `vyro/v1/vehicle/advisory`, `vyro/v1/metrics/snapshot`, and
-  `vyro/v1/preemption/request`. The WebSocket message includes its MQTT topic.
-- `MetricsSnapshot` currently provides `vehicle_count`, `mean_speed_mps`,
-  `stopped_vehicle_count`, timestamp, and `schema_version`. Mean waiting time
-  is optional and is unavailable when omitted.
-- `GET /state` returns current in-memory state, including scenario name,
-  status, and policy. It does not provide a run seed. `POST /scenario` accepts
-  `name`, `action` (`start`, `stop`, or `reset`), and policy (`fixed` or
-  `vyro`). Do not claim that a selected policy or stop action controls SUMO
-  unless the bridge integration confirms it.
-- `GET /metrics/command-latency` currently returns `count`, `mean_ms`, and
-  buckets, but this checkout does not wire measured samples into the endpoint.
-  Fallback count is not exposed by the backend (TODO(D07.07)).
-- The `vyro/v1/vehicle/advisory` payload identifies `vehicle_id`,
-  `advisory_type`, `message`, timestamp, and `schema_version`. No separate
-  congestion-alert topic/schema is defined (TODO(D08.08)); do not present
-  generic advisories as congestion alerts.
-- The controller decision-log feed is not part of the current backend
-  WebSocket contract (TODO(D02.07)). Any demo decision or alert fixture must be
-  opt-in and visibly labeled as demo data.
-- Comparison inputs are user-selected CSV files with `policy`,
-  `waiting_time_s`, and `time_loss_s`; `scenario` and integer `seed` are used
-  for grouping. Never report experiment numbers without their source CSV.
-- The dashboard's current mock toggles are `VITE_USE_MOCK_KPIS`,
-  `VITE_USE_MOCK_DECISIONS`, `VITE_USE_MOCK_COMMANDS`,
-  `VITE_USE_MOCK_SIGNALS`, `VITE_USE_MOCK_HEALTH`, and
-  `VITE_USE_MOCK_ALERTS`. Mocks must never be confused with live messages.
+- The dashboard consumes backend WebSocket and HTTP data. Scenario actions
+  use the HTTP proxy. Never publish MQTT or access TraCI from the dashboard.
+- Display the live seed only from fresh bridge metrics. Show missing data
+  explicitly. Keep mock fixtures visibly labeled and off for acceptance.
+- Distinguish proposed actions, applied commands, command timeouts and
+  bridge fallback events.
+- Generate dashboard/public/mvp-verified.csv with python -m sim.verify_mvp
+  results/mvp --dashboard. Never substitute historical samples or compare
+  partial live trips with the full-run means.
 
 ## Conventions
 

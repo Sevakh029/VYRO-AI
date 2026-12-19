@@ -56,7 +56,9 @@ def estimate_queues(
         ):
             raise ValueError(f"{name} must be finite and non-negative")
 
-    estimates = dict(state.detector_counts)
+    estimates = dict(
+        state.lane_queue_counts if state.lane_queue_counts is not None else state.detector_counts
+    )
     probe_counts: dict[str, int] = {}
     for vehicle in probe_vehicles:
         if (

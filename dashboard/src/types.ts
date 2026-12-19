@@ -32,6 +32,7 @@ export interface IntersectionState extends TimestampFields {
   phase_id?: string | number;
   time_in_phase_s?: number;
   detector_counts?: Record<string, number>;
+  lane_queue_counts?: Record<string, number> | null;
 }
 
 interface SignalIdentity {
@@ -109,6 +110,11 @@ export interface MetricsSnapshot extends TimestampFields {
   mean_speed_mps: number;
   stopped_vehicle_count: number;
   mean_waiting_time_s: number;
+  seed?: number | null;
+  scenario_label?: string | null;
+  fallback_count?: number | null;
+  observed_approaches?: string[] | null;
+  congested_approaches?: string[] | null;
 }
 
 export interface AuxiliaryTopicMessage {
@@ -256,6 +262,9 @@ function isIntersectionState(
     hasPhase &&
     (value.time_in_phase_s === undefined ||
       isFiniteNumber(value.time_in_phase_s)) &&
+    (value.lane_queue_counts == null ||
+      (isRecord(value.lane_queue_counts) && Object.values(value.lane_queue_counts)
+        .every((count) => isFiniteNumber(count) && count >= 0 && Number.isInteger(count)))) &&
     (counts === undefined ||
       (isRecord(counts) && Object.values(counts).every(isFiniteNumber)))
   );
@@ -323,6 +332,13 @@ function isMetricsSnapshot(
     isFiniteNumber(value.vehicle_count) &&
     isFiniteNumber(value.mean_speed_mps) &&
     isFiniteNumber(value.stopped_vehicle_count) &&
+    [value.observed_approaches, value.congested_approaches].every(
+      (ids) => ids == null || (Array.isArray(ids) && ids.every(isNonEmptyString)),
+    ) &&
+    [value.seed, value.fallback_count].every(
+      (n) => n == null || (isFiniteNumber(n) && Number.isInteger(n) && n >= 0),
+    ) &&
+    (value.scenario_label == null || isNonEmptyString(value.scenario_label)) &&
     isFiniteNumber(value.mean_waiting_time_s)
   );
 }

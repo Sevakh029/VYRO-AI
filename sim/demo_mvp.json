@@ -9,6 +9,6 @@
   "signals_file": "sim/signals.json",
   "routes_file": "sim/output/mvp-normal-seed102.rou.xml",
   "additional_files": "sim/plans/yerevan_v0_webster.add.xml",
-  "tuning_evidence": "results/tuning-d07-final",
-  "tuning_matrix": "results/tuning-d07-final/matrix.csv"
+  "tuning_evidence": "results/mvp",
+  "tuning_matrix": "results/mvp/matrix.csv"
 }

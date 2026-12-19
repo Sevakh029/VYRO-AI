@@ -134,11 +134,34 @@ function isLifecycleStatus(
   return isCommandLifecycleStatus(message);
 }
 
+function sameCommand(command: CommandMessage, ack: AckMessage): boolean {
+  const signal = "signal_id" in command ? command.signal_id : command.intersection_id;
+  if (signal !== ("signal_id" in ack ? ack.signal_id : ack.intersection_id)) return false;
+  if (isLifecycleStatus(ack)) return true;
+  const phase = "phase" in command ? command.phase : command.phase_id;
+  const applied = "phase" in ack ? ack.phase : ack.phase_id;
+  return (applied === undefined || String(applied) === String(phase)) &&
+    (command.hold_s === undefined || ack.hold_s === undefined || ack.hold_s === command.hold_s);
+}
+
 function upsertCommand(
   history: TrackedItem<CommandMessage | AckMessage>[],
   incoming: TrackedItem<CommandMessage | AckMessage>,
 ): TrackedItem<CommandMessage | AckMessage>[] {
   const message = incoming.value;
+  // Correlate both arrival orders. An unrelated ACK must not hide the real timeout.
+  if (message.topic === "vyro/v1/controller/ack") {
+    const command = history.find((entry) =>
+      entry.value.topic === "vyro/v1/controller/command" &&
+      entry.value.command_id === message.command_id)?.value;
+    if (command?.topic === "vyro/v1/controller/command" && !sameCommand(command, message)) {
+      return history;
+    }
+  } else {
+    history = history.filter(({ value }) =>
+      value.topic !== "vyro/v1/controller/ack" ||
+      value.command_id !== message.command_id || sameCommand(message, value));
+  }
   const index = history.findIndex(
     (entry) =>
       entry.value.topic === message.topic &&
@@ -170,6 +193,7 @@ function updateMessage(
 
   switch (message.topic) {
     case "vyro/v1/vehicle/state":
+      if (store.vehicles[message.vehicle_id]?.lastUpdated > lastUpdated) return store;
       return {
         ...store,
         vehicles: {
@@ -178,6 +202,8 @@ function updateMessage(
         },
       };
     case "vyro/v1/intersection/state":
+      if (store.intersections[getSignalId(message)]?.source === source &&
+          store.intersections[getSignalId(message)].lastUpdated > lastUpdated) return store;
       const currentIntersections =
         source === "live"
           ? Object.fromEntries(
@@ -211,6 +237,8 @@ function updateMessage(
       };
     }
     case "vyro/v1/controller/decision":
+      if (store.decisions[message.signal_id]?.source === source &&
+          store.decisions[message.signal_id].lastUpdated > lastUpdated) return store;
       return {
         ...store,
         hasLiveDecisionData: store.hasLiveDecisionData || source === "live",
@@ -221,6 +249,9 @@ function updateMessage(
       };
     case "vyro/v1/metrics/snapshot":
       {
+        if (store.metrics?.source === source && store.metrics.lastUpdated > lastUpdated) {
+          return store;
+        }
         const history =
           source === "live"
             ? store.metricsHistory.filter((item) => item.source !== "mock")
@@ -245,6 +276,8 @@ function updateMessage(
         message.ts_utc ??
         message.timestamp ??
         String(receivedAt);
+      const previous = store.advisories[key];
+      if (previous && previous.lastUpdated > lastUpdated) return store;
       return {
         ...store,
         advisories: {
@@ -267,7 +300,14 @@ export function pruneExpiredVehicles(
       ([, item]) => now - item.lastUpdated <= VEHICLE_STATE_TTL_MS,
     ),
   );
-  return Object.keys(vehicles).length === Object.keys(store.vehicles).length
+  let changed = Object.keys(vehicles).length !== Object.keys(store.vehicles).length;
+  for (const [key, item] of Object.entries(vehicles)) {
+    if (!item.stale && isStale(item, now)) {
+      vehicles[key] = { ...item, stale: true };
+      changed = true;
+    }
+  }
+  return !changed
     ? store
     : { ...store, vehicles };
 }
@@ -281,8 +321,32 @@ export function dashboardStoreReducer(
       return { ...store, status: action.status };
     case "reconnecting":
       return markStoreStale(store);
-    case "prune":
-      return pruneExpiredVehicles(store, action.now);
+    case "prune": {
+      let pruned = pruneExpiredVehicles(store, action.now);
+      const advisories = { ...pruned.advisories };
+      let changed = false;
+      for (const [key, item] of Object.entries(advisories)) {
+        if (action.now - item.lastUpdated > VEHICLE_STATE_TTL_MS && !pruned.vehicles[key]) {
+          delete advisories[key];
+          changed = true;
+        } else if (!item.stale && isStale(item, action.now)) {
+          advisories[key] = { ...item, stale: true };
+          changed = true;
+        }
+      }
+      if (changed) pruned = { ...pruned, advisories };
+      const intersections = { ...pruned.intersections };
+      for (const [key, item] of Object.entries(intersections)) {
+        if (!item.stale && isStale(item, action.now)) {
+          intersections[key] = { ...item, stale: true };
+          pruned = { ...pruned, intersections };
+        }
+      }
+      if (pruned.metrics && !pruned.metrics.stale && isStale(pruned.metrics, action.now)) {
+        return { ...pruned, metrics: { ...pruned.metrics, stale: true } };
+      }
+      return pruned;
+    }
     case "dropped-message":
       return { ...store, droppedMessages: store.droppedMessages + 1 };
     case "message": {

@@ -98,13 +98,14 @@ class FakeVehicleGenerator:
 
     def generate_states(self, timestamp: datetime | None = None) -> tuple[VehicleState, ...]:
         current_timestamp = timestamp or utc_now()
-        movement_offset = (self._tick % 10_000) * 0.000001
+        # Keep the synthetic grid inside the same pilot bounds as real observations.
+        movement_offset = (self._tick % 1000) * 0.000001
         self._tick += 1
         return tuple(
             VehicleState(
                 vehicle_id=vehicle_id,
-                latitude=40.1 + (index % 20) * 0.001 + movement_offset,
-                longitude=44.4 + (index // 20) * 0.001,
+                latitude=40.195 + (index % 20) * 0.001 + movement_offset,
+                longitude=44.487 + (index // 20) * 0.001,
                 speed_mps=(index % 25) * 0.5,
                 heading_deg=float(index % 360),
                 timestamp=current_timestamp,

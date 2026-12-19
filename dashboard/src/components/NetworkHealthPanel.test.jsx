@@ -41,7 +41,7 @@ describe('NetworkHealthPanel', () => {
 
     expect(await screen.findByText('75.0 ms')).toBeTruthy()
     expect(screen.getByText('50.0%')).toBeTruthy()
-    expect(screen.getByText('Not exposed by backend. TODO(D07.07)')).toBeTruthy()
+    expect(screen.getByText('Awaiting bridge fallback counter')).toBeTruthy()
     expect(screen.getByText('4 backend samples')).toBeTruthy()
   })
 
@@ -120,4 +120,17 @@ describe('NetworkHealthPanel', () => {
     expect(await screen.findByRole('alert')).toBeTruthy()
     expect(screen.getByText('Health data may be stale')).toBeTruthy()
   })
+})
+
+it('ignores lifecycle timeouts in the ACK rate and uses bridge reversions', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: true, json: async () => ({ count: 1, mean_ms: 12 }),
+  }))
+  render(<NetworkHealthPanel apiBaseUrl="/api" status="open" bridgeFallbackCount={3}
+    commandHistory={[...commandHistory, {
+      source: 'live', value: { topic: 'vyro/v1/controller/ack', command_id: 'c2', status: 'timeout' },
+    }]} />)
+  expect(await screen.findByText('12.0 ms')).toBeTruthy()
+  expect(screen.getByText('50.0%')).toBeTruthy()
+  expect(screen.getByText('3')).toBeTruthy()
 })

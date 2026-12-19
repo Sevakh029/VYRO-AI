@@ -26,3 +26,21 @@ running, 164 were waiting, and only 114 had ended. The run reported zero
 teleports and collisions, but it did not drain and must not be treated as a
 pass. Keep the 1.5x demand unchanged while repairing the route/network issue,
 then rerun the full scenario with the completion validator.
+
+
+## Normal seed 100 and measured timing
+
+The normal 900 s demand window and 1,800 s horizon drain for seeds
+100 through 109 on the frozen plan. The separate 30 s measured-flow
+fixed plan exposed a deadlock at priority junction 629916541. All 450
+route sequences have valid connections. Vehicles 300 and 317 teleported
+at SUMO second 965 and 266 at 967. Left-turn holding lengths of 4.09 m
+and 3.44 m leave vehicles inside the conflict area. The next signal on
+23635021#3 is 0.12 m away. The blockage persisted through green windows.
+Turning off teleportation left 104 vehicles unfinished.
+
+The unmodified netconvert round trip reproduced all three teleports.
+The review candidate places both left-turn waits before entry. All 20
+paired-policy cells drained using the same routes and measured plan.
+Retain the failed control. The corrected network remains isolated pending
+geometry and methodology review. See [candidate checks](../docs/candidate-checks.md).

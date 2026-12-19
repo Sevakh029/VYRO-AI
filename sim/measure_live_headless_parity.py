@@ -29,6 +29,8 @@ def read_metrics(path: Path) -> dict[str, float | int]:
         value = float(raw)
         if not math.isfinite(value) or value < 0:
             raise ValueError(f"{path} has invalid {field}: {raw}")
+        if field == "arrived" and not value.is_integer():
+            raise ValueError(f"{path} has fractional arrived count")
         result[field] = int(value) if field == "arrived" else value
     return result
 
@@ -39,7 +41,7 @@ def compare_metrics(
     *,
     absolute_tolerance: float = 1e-9,
 ) -> dict[str, object]:
-    if absolute_tolerance < 0:
+    if not math.isfinite(absolute_tolerance) or absolute_tolerance < 0:
         raise ValueError("absolute_tolerance must be non-negative")
     headless = read_metrics(headless_metrics_file)
     live = summarize_tripinfo(live_tripinfo_file)

@@ -16,6 +16,9 @@ from paho.mqtt.client import CallbackAPIVersion, Client
 from vyro_backend.schemas import ControllerAck, IntersectionState, SignalCommand, VehicleState
 from websockets.sync.client import connect
 
+API_PORT = int(os.getenv("VYRO_API_PORT", "8000"))
+DASHBOARD_PORT = int(os.getenv("VYRO_DASHBOARD_PORT", "5173"))
+DASHBOARD_URL = f"http://127.0.0.1:{DASHBOARD_PORT}/"
 ROOT = Path(__file__).resolve().parents[1]
 VEHICLE_TOPIC = "vyro/v1/vehicle/state"
 INTERSECTION_TOPIC = "vyro/v1/intersection/state"
@@ -48,7 +51,7 @@ def wait_for_health(timeout_s: float) -> dict[str, object]:
     last_error = "no HTTP response"
     while time.monotonic() < deadline:
         try:
-            health = get_json("http://127.0.0.1:8000/health")
+            health = get_json(f"http://127.0.0.1:{API_PORT}/health")
             if health.get("mqtt_connected") == "true":
                 return health
         except Exception as exc:
@@ -64,7 +67,7 @@ def wait_for_dashboard(timeout_s: float) -> None:
     last_error = "no HTTP response"
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen("http://127.0.0.1:5173/", timeout=3) as response:
+            with urllib.request.urlopen(DASHBOARD_URL, timeout=3) as response:
                 if response.status == 200:
                     return
         except Exception as exc:
@@ -77,7 +80,7 @@ def wait_for_dashboard(timeout_s: float) -> None:
 
 def start_scenario(policy: str, scenario_name: str, timeout_s: float = 10.0) -> None:
     request = urllib.request.Request(
-        "http://127.0.0.1:8000/scenario",
+        f"http://127.0.0.1:{API_PORT}/scenario",
         data=json.dumps(
             {"name": scenario_name, "action": "start", "policy": policy}
         ).encode(),
@@ -329,7 +332,7 @@ def collect_live_evidence(
     mqtt_ready = Event()
     collection_started_at = datetime.now(UTC)
 
-    ws = connect("ws://127.0.0.1:8000/ws", open_timeout=3, legacy=True)
+    ws = connect(f"ws://127.0.0.1:{API_PORT}/ws", open_timeout=3, legacy=True)
     client = Client(
         CallbackAPIVersion.VERSION2,
         client_id=f"vyro-mvp-smoke-{os.getpid()}",
@@ -457,7 +460,7 @@ def main() -> int:
     try:
         health = wait_for_health(args.timeout)
         wait_for_dashboard(args.timeout)
-        ws = connect("ws://127.0.0.1:8000/ws", open_timeout=3, legacy=True)
+        ws = connect(f"ws://127.0.0.1:{API_PORT}/ws", open_timeout=3, legacy=True)
         ws.close()
         print(
             "PASS basic connectivity: backend health, MQTT, WebSocket, and dashboard "
@@ -468,7 +471,9 @@ def main() -> int:
 
         if args.policy is not None:
             start_scenario(args.policy, args.scenario)
-        elif get_json("http://127.0.0.1:8000/state").get("scenario", {}).get("policy") != "vyro":
+        elif get_json(f"http://127.0.0.1:{API_PORT}/state").get("scenario", {}).get(
+            "policy"
+        ) != "vyro":
             raise RuntimeError(
                 "VYRO policy is not running. Start it explicitly with --policy vyro; "
                 "full smoke does not change policy implicitly."

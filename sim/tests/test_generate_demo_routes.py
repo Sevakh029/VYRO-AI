@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from sim.generate_demo_routes import generate_demo_routes
+from sim.generate_demo_routes import generate_demo_routes, validate_demand
 from sim.sumo_tools import SumoTools
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -17,7 +17,7 @@ def test_generates_canonical_seed_102_routes_from_a_clean_output_dir(
     config = json.loads((REPOSITORY_ROOT / "sim" / "demo_mvp.json").read_text())
     network = tmp_path / config["network_file"]
     network.parent.mkdir(parents=True)
-    network.write_text("<net/>")
+    network.write_text('<net><edge id="a"><lane index="0"/></edge></net>')
     config_path = tmp_path / "demo_mvp.json"
     config_path.write_text(json.dumps(config))
     sumo_home = tmp_path / "sumo"
@@ -33,7 +33,17 @@ def test_generates_canonical_seed_102_routes_from_a_clean_output_dir(
         assert check is True
         commands.append(command)
         route_path = Path(command[command.index("--route-file") + 1])
-        route_path.write_text("<routes/>")
+        route_path.write_text(
+            "<routes>" + "".join(
+                f'<vehicle id="{i}" depart="{2*i}"><route edges="a"/></vehicle>'
+                for i in range(300)
+            ) + "</routes>"
+        )
+        route_path.with_suffix(".trips.xml").write_text(
+            "<routes>" + "".join(
+                f'<trip id="{i}" depart="{2*i}" from="a" to="a"/>' for i in range(300)
+            ) + "</routes>"
+        )
 
     monkeypatch.setattr(
         "sim.generate_demo_routes.resolve_sumo_tools",
@@ -87,7 +97,7 @@ def test_route_generation_failure_is_not_hidden(
     config = json.loads((REPOSITORY_ROOT / "sim" / "demo_mvp.json").read_text())
     network = tmp_path / config["network_file"]
     network.parent.mkdir(parents=True)
-    network.write_text("<net/>")
+    network.write_text('<net><edge id="a"><lane index="0"/></edge></net>')
     config_path = tmp_path / "demo_mvp.json"
     config_path.write_text(json.dumps(config))
     sumo_home = tmp_path / "sumo"
@@ -110,3 +120,10 @@ def test_route_generation_failure_is_not_hidden(
             root=tmp_path,
             sumo_home=sumo_home,
         )
+
+@pytest.mark.parametrize("ids", [[], [1], [1, 1]])
+def test_detects_incomplete_or_duplicate_demo_demand(tmp_path, ids):
+    route = tmp_path / "demo.rou.xml"
+    route.write_text("<routes>" + "".join(f'<vehicle id="{i}"/>' for i in ids) + "</routes>")
+    with pytest.raises(ValueError, match="distinct demo vehicles"):
+        validate_demand(route, 2)

@@ -144,3 +144,12 @@ def test_run_forever_schedules_each_vehicle_cycle_at_one_second_intervals(
     assert stop_event.waits == [1.0, 1.0]
     assert len(client.published) == 2 * VEHICLE_COUNT
     assert json.loads(client.published[0][1])["vehicle_id"] == "fake-vehicle-0001"
+
+
+def test_synthetic_grid_stays_inside_ingestion_bounds_at_wraparound():
+    from vyro_backend.validation import validate_vehicle_state
+
+    generator = FakeVehicleGenerator()
+    for tick in (0, 999, 1000, 9999):
+        generator._tick = tick
+        assert all(validate_vehicle_state(state) for state in generator.generate_states())

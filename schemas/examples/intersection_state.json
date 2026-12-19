@@ -7,5 +7,9 @@
     "approach_north": 4,
     "approach_south": 7
   },
-  "timestamp": "2026-11-20T10:00:00Z"
+  "timestamp": "2026-11-20T10:00:00Z",
+  "lane_queue_counts": {
+    "approach_north_0": 2,
+    "approach_south_0": 4
+  }
 }

@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from statistics import pstdev
 
+from vyro_controller.seeds import TUNING_SEEDS
+
 try:
     from .experiment_runner import run_experiment
     from .sumo_tools import build_random_trips_command, resolve_sumo_tools
@@ -173,6 +175,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if any(seed not in TUNING_SEEDS for seed in args.seeds):
+        parser.error("Only tuning seeds are permitted, including for route generation")
+    if len(set(args.seeds)) != len(args.seeds) or len(set(args.scenarios)) != len(args.scenarios):
+        parser.error("Duplicate matrix entries")
     root = Path(__file__).resolve().parents[1]
     network_file = root / "sim" / "net" / "yerevan_v0.net.xml"
     signals_file = root / "sim" / "signals.json"
