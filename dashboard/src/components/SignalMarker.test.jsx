@@ -95,3 +95,10 @@ it('does not add elapsed wall time to a paused simulation clock', () => {
     intersectionsById={{ 'signal-1': trackedState() }} now={now + 1500} />)
   expect(screen.getByTestId('signal-popup').textContent).toContain('Time in phase: 15 s')
 })
+
+it('leaves an unrecognized phase unlit and links to the real signal', () => {
+  render(<SignalMarker feature={feature} now={now}
+    intersectionsById={{ 'signal-1': trackedState({ phase_id: 4 }) }} />)
+  expect(screen.getByTestId('signal-marker').getAttribute('data-color')).toBe('#9299a3')
+  expect(screen.getByRole('link', { name: 'View signal details' }).hash).toBe('#signal-signal-1')
+})

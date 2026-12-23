@@ -19,7 +19,7 @@ function KpiPanel({ store, onMockMessage, useMockKpis }) {
   const [now, setNow] = useState(Date.now)
   const summary = deriveKpiSummary(store, now)
   const source = summary.source ? `from ${summary.source}` : 'No data'
-  const context = [
+  const context = summary.stale || store.metrics?.source === 'mock' ? null : [
     summary.scenarioLabel ? `Scenario: ${summary.scenarioLabel}` : null,
     summary.seed !== null ? `Seed: ${summary.seed}` : null,
   ]
@@ -54,28 +54,31 @@ function KpiPanel({ store, onMockMessage, useMockKpis }) {
 
   return (
     <section className="kpi-panel" aria-label="Fleet summary">
+      {(store.metrics?.source === 'mock' || summary.source === 'vehicle stream') && (
+        <span className="summary-source">{store.metrics?.source === 'mock' ? 'Mock data' : 'Vehicle stream only'}</span>
+      )}
       <KpiCard
         label="Vehicles"
         value={formatCount(summary.vehicleCount)}
         unit="vehicles"
-        detail={source}
+        detail={store.metrics?.source === 'mock' ? 'Mock data' : source}
         stale={summary.stale}
       />
       <KpiCard
         label="Mean speed"
         value={formatSpeed(summary.meanSpeedKmh)}
         unit="km/h"
-        detail={source}
+        detail={store.metrics?.source === 'mock' ? 'Mock data' : source}
         stale={summary.stale}
       />
       <KpiCard
         label="Stopped vehicles"
         value={formatCount(summary.stoppedVehicleCount)}
         unit="vehicles"
-        detail={source}
+        detail={store.metrics?.source === 'mock' ? 'Mock data' : source}
         stale={summary.stale}
       />
-      <KpiTrendChart samples={store.metricsHistory} />
+      <KpiTrendChart key={store.metrics?.source ?? 'none'} samples={store.metricsHistory} />
       {context && <p className="kpi-context">{context}</p>}
     </section>
   )

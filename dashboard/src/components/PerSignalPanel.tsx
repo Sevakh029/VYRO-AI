@@ -67,7 +67,9 @@ export function PerSignalPanel({
               )
               .sort((left, right) => right.lastUpdated - left.lastUpdated)[0]
               : undefined;
-            const latestDecision = decisions[signalId]?.value;
+            const decision = decisions[signalId];
+            const latestDecision = decision && !decision.stale &&
+              now - decision.lastUpdated <= STALE_THRESHOLD_MS ? decision.value : undefined;
             const latestDecisionAction = latestDecision?.decisions.at(-1)?.action;
             const decisionPhase =
               latestDecisionAction?.phase_id ?? latestDecisionAction?.phase;
@@ -122,7 +124,7 @@ export function PerSignalPanel({
                 : `${Math.max(0, Math.floor(timeInPhase))} s`;
 
             return (
-              <article className="per-signal-card" key={signalId}>
+              <article className="per-signal-card" id={"signal-" + signalId} key={signalId}>
                 <h3>{signalId}</h3>
                 <dl>
                   <dt>Phase</dt>

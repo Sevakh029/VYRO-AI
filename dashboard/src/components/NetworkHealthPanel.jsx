@@ -24,6 +24,7 @@ function commandAcknowledgementRate(history) {
   return {
     percent: (acknowledgements.size / commands.size) * 100,
     count: commands.size,
+    received: acknowledgements.size,
     source: 'live',
   }
 }
@@ -161,7 +162,7 @@ function NetworkHealthPanel({
             {visibleAckRate?.source === 'mock'
               ? 'Demo fixture'
               : ackRate
-                ? `${ackRate.count} observed commands`
+                ? `${ackRate.received} acknowledged of ${ackRate.count} observed commands, including pending`
                 : 'Awaiting command/ack messages'}
           </small>
         </div>

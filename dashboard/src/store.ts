@@ -25,6 +25,7 @@ export interface TrackedItem<T> {
 
 export interface DashboardStore {
   vehicles: Record<string, TrackedItem<VehicleState>>;
+  vehicleFrame?: TrackedItem<VehicleState>[];
   intersections: Record<string, TrackedItem<IntersectionState>>;
   commandHistory: TrackedItem<CommandMessage | AckMessage>[];
   decisions: Record<string, TrackedItem<ControllerDecision>>;
@@ -96,6 +97,7 @@ function markStoreStale(store: DashboardStore): DashboardStore {
   return {
     ...store,
     vehicles: markStale(store.vehicles),
+    vehicleFrame: store.vehicleFrame?.map(item => ({ ...item, stale: true })),
     intersections: markStale(store.intersections),
     commandHistory: store.commandHistory.map((item) => ({
       ...item,
@@ -170,11 +172,14 @@ function upsertCommand(
 
   if (index >= 0) {
     if (
-      isLifecycleStatus(history[index].value) &&
+      isLifecycleStatus(history[index].value) && history[index].value.status !== "pending" &&
       !isLifecycleStatus(message)
     ) {
       return history;
     }
+    // A queued notification may arrive after the bridge has already replied.
+    if (isLifecycleStatus(message) && message.status === "pending" &&
+        history[index].value.topic === "vyro/v1/controller/ack") return history;
     const updated = [...history];
     updated[index] = incoming;
     return updated;
@@ -264,6 +269,11 @@ function updateMessage(
             : [...history, incoming].slice(-60);
       return {
         ...store,
+        // Each bridge tick stamps all positions together, then publishes metrics.
+        // Retain this complete frame while the next batch arrives.
+        vehicleFrame: source === "live"
+          ? snapshotVehicles(store.vehicles, latest?.lastUpdated, lastUpdated)
+          : undefined,
         metrics: incoming,
         metricsHistory,
         hasLiveMetricsData: store.hasLiveMetricsData || source === "live",
@@ -291,6 +301,16 @@ function updateMessage(
   }
 }
 
+function snapshotVehicles(
+  vehicles: DashboardStore["vehicles"], previous: number | undefined, current: number,
+) {
+  const candidates = Object.values(vehicles).filter(item =>
+    item.source === "live" && !isStale(item, current) &&
+    item.lastUpdated > (previous ?? current - STALE_THRESHOLD_MS) && item.lastUpdated <= current);
+  const newest = candidates.reduce((time, item) => Math.max(time, item.lastUpdated), -Infinity);
+  return candidates.filter(item => item.lastUpdated === newest);
+}
+
 export function pruneExpiredVehicles(
   store: DashboardStore,
   now = Date.now(),
@@ -309,7 +329,11 @@ export function pruneExpiredVehicles(
   }
   return !changed
     ? store
-    : { ...store, vehicles };
+    : {
+        ...store, vehicles,
+        vehicleFrame: store.vehicleFrame?.filter(item => now - item.lastUpdated <= VEHICLE_STATE_TTL_MS)
+          .map(item => isStale(item, now) ? { ...item, stale: true } : item),
+      };
 }
 
 export function dashboardStoreReducer(

@@ -10,6 +10,7 @@ function VehiclePopup({ vehicle, advisoryItem, now }) {
     <div className="vehicle-popup">
       <strong>{vehicle.vehicle_id}</strong>
       <p>{(vehicle.speed_mps * 3.6).toFixed(1)} km/h</p>
+      <p>Heading {Math.round(vehicle.heading_deg) % 360}° · {vehicle.edge_id || 'No road ID'}</p>
       <section aria-label={`Latest advisory for ${vehicle.vehicle_id}`}>
         <h3>Latest advisory</h3>
         {!advisory && <p>No advisory received.</p>}

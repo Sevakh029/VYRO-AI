@@ -17,6 +17,14 @@ from sim.verify_mvp import INPUTS, ROOT, sha
 HORIZON = 600
 
 
+def demo_reference(root: Path, revision: str) -> Path:
+    """Prefer a fresh independent reference without replacing historical evidence."""
+    base = root / "results/demo-reference"
+    name = "normal_vyro_seed102"
+    current = base / revision / name
+    return current if current.exists() else base / name
+
+
 def vehicles(path: Path) -> dict[str, tuple[float, str]]:
     result = {}
     for vehicle in ET.parse(path).getroot().findall("vehicle"):

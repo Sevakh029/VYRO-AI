@@ -1,0 +1,107 @@
+.map.local-network .leaflet-container {
+  background-color: #0a1220;
+  background-image: radial-gradient(ellipse at center, #132238, #080f1c);
+
+}
+.local-network .leaflet-bar a, .network-views button {
+  color: #e3effa;
+  background: #142434;
+  border: 1px solid #364c61;
+}
+.network-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.network-views button {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 6px;
+}
+.local-network .leaflet-bar a:hover, .network-views button:hover {
+  background: #204652;
+  color: #76f4da;
+}
+.local-network .leaflet-control-attribution {
+  background: #09131ed9;
+  color: #9cb4cb;
+}
+.local-network .leaflet-control-attribution a { color: #87d9cf; }
+.local-network .vehicle-position { color: #f8fcff; }
+.local-network .vehicle-position.stopped { color: #c39bff; }
+.local-network .vehicle-position.stale { color: #8793a5; }
+.vehicle-position .car-body {
+  display: block;
+  width: 10px;
+  height: 17px;
+  border-radius: 4px 4px 2px 2px;
+  background: linear-gradient(currentColor 20%, #123 20% 37%, currentColor 37% 72%, #123 72% 82%, currentColor 82%);
+  box-shadow: 0 0 0 1.5px #07121c, 0 1px 6px #0009;
+}
+.vehicle-position .unknown-bearing {
+  display: block;
+  margin-top: 4px;
+  height: 10px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.local-network path.leaflet-interactive {
+  stroke: #e5efff;
+  stroke-width: 1.5px;
+}
+.map-card .network-header, .fleet-key {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+.map-card .network-header { justify-content: space-between; }
+.area-tag {
+  display: block;
+  color: #93b7ff;
+  font: 600 11px/1.6 var(--mono);
+  letter-spacing: .13em;
+  text-transform: uppercase;
+}
+.network-views button[aria-pressed=true] {
+  background: #223963;
+  border-color: #547dbd;
+  color: #ddecff;
+}
+.map-card .local-network { height: clamp(390px, 56vh, 680px); }
+.fleet-key, .map-card .road-speed-legend {
+  padding: 0 16px 13px;
+  color: #bdcde2;
+  font-size: 13px;
+}
+.fleet-key strong, .map-card .road-speed-legend strong {
+  min-width: 66px;
+  color: #eef5ff;
+}
+.fleet-key small { margin-left: auto; font-size: 12px; }
+.fleet-key span::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 13px;
+  vertical-align: -2px;
+  border-radius: 3px;
+  margin-right: 7px;
+  background: #f8fcff;
+}
+.fleet-key span:nth-of-type(2)::before { background: #c39bff; }
+.fleet-key span:nth-of-type(3)::before { background: #8793a5; }
+.map-card .legend-swatch {
+  width: 18px;
+  height: 4px;
+  vertical-align: 3px;
+  border-radius: 2px;
+}
+.map-card .legend-swatch.missing { background: #526785; }
+.map-card .map-note a { color: #abcbff; }
+.local-network .leaflet-popup-content-wrapper, .local-network .leaflet-popup-tip {
+  background: #17283d;
+  color: #eff6ff;
+}

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from sim.verify_demo import compare, window
+from sim.verify_demo import compare, demo_reference, window
 
 
 def test_wrong_source_revision_cannot_authorize_a_reference(tmp_path, monkeypatch):
@@ -32,3 +32,13 @@ def test_window_compares_only_completed_arrivals_before_cutoff(tmp_path):
     path.write_text("<tripinfos>" + trip("a", "nan") + "</tripinfos>")
     with pytest.raises(ValueError, match="Invalid"):
         window(path, live=True)
+
+
+def test_current_demo_reference_keeps_historical_directory(tmp_path):
+    old = tmp_path / "results/demo-reference/normal_vyro_seed102"
+    old.mkdir(parents=True)
+    assert demo_reference(tmp_path, "candidate") == old
+    new = old.parent / "candidate" / old.name
+    new.mkdir(parents=True)
+    assert demo_reference(tmp_path, "candidate") == new
+    assert demo_reference(tmp_path, "previous") == old

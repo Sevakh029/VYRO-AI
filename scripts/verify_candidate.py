@@ -149,9 +149,11 @@ def main() -> None:
                 if info["result"] != "full_simulation_and_smoke_passed":
                     raise RuntimeError("Incomplete demo")
                 sources()
+                from sim.verify_demo import demo_reference
+
                 save(f"parity-{i}", json.loads(run(
                     sys.executable, "-m", "sim.verify_demo",
-                    "results/demo-reference/normal_vyro_seed102",
+                    str(demo_reference(ROOT, info["commit_sha"])),
                     str(args.reference_routes.resolve()), info["routes_file"],
                     str(runs[-1].parent / "tripinfo.xml"), capture=True,
                 )))

@@ -9,6 +9,7 @@ export function SignalMarker({
   index = 0,
   intersectionsById = {},
   now,
+  Lamp,
 }) {
   const coordinates = feature?.geometry?.coordinates
   if (
@@ -53,8 +54,8 @@ export function SignalMarker({
   const timeText =
     secondsInPhase === null ? '—' : `${Math.floor(secondsInPhase)} s`
   const numericPhase =
-    typeof phase === 'number' ? phase : Number.parseInt(phaseText, 10)
-  const phaseColorIndex = Number.isInteger(numericPhase) ? numericPhase : -1
+    typeof phase === 'number' ? phase : /^[0-9]+$/.test(phaseText) ? Number(phaseText) : -1
+  const phaseColorIndex = Number.isInteger(numericPhase) && numericPhase >= 0 && numericPhase < 3 ? numericPhase : -1
   const color =
     stale || !hasPhase ? '#9299a3' : PHASE_COLORS[phaseColorIndex] ?? '#9299a3'
   const lastUpdated =
@@ -63,6 +64,33 @@ export function SignalMarker({
       : '—'
   const tooltip = stale ? 'No data' : `Phase ${phaseText} · ${timeText}`
 
+  const details = (
+    <>
+      <Tooltip direction="top" offset={[0, -8]}>
+        {tooltip}
+      </Tooltip>
+      <Popup>
+        <strong>{signalId}</strong>
+        <br />
+        {stale || phaseColorIndex < 0 ? 'Unknown signal state' : ['Green', 'Yellow', 'Red'][phaseColorIndex]}
+        {tracked?.source === 'mock' && ' (mock)'}
+        <br />
+        Phase: {stale ? 'No data' : phaseText}
+        <br />
+        Time in phase: {stale ? 'No data' : timeText}
+        <br />
+        Last update: {lastUpdated}
+        {tracked && <a className="signal-link" href={'#signal-' + signalId}>View signal details</a>}
+      </Popup>
+    </>
+  )
+  if (Lamp) {
+    return (
+      <Lamp position={[latitude, longitude]} phase={stale ? -1 : phaseColorIndex} label={signalId}>
+        {details}
+      </Lamp>
+    )
+  }
   return (
     <CircleMarker
       key={signalId}
@@ -73,18 +101,7 @@ export function SignalMarker({
         color, fillColor: color, fillOpacity: 1, weight: 2,
       }}
     >
-      <Tooltip direction="top" offset={[0, -8]}>
-        {tooltip}
-      </Tooltip>
-      <Popup>
-        <strong>{signalId}</strong>
-        <br />
-        Phase: {stale ? 'No data' : phaseText}
-        <br />
-        Time in phase: {stale ? 'No data' : timeText}
-        <br />
-        Last update: {lastUpdated}
-      </Popup>
+      {details}
     </CircleMarker>
   )
 }

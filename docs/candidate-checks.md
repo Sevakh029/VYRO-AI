@@ -141,3 +141,70 @@ images on the clean machine. Record the machine, operator, time, both drive
 IDs, checksums, opened files, playback and restored startup result. Obtain
 the owners' approval before creating any tag, publishing or presenting the
 candidate as a release.
+
+## Current 2D candidate and reference files
+
+Use the coordinated PowerShell block in [final-verification.md](final-verification.md)
+for the complete campaign on an idle host with AC power. Run one campaign only.
+The individual modes above are for fault isolation. Before starting, run the
+following from the checkout with the same Python environment and route path.
+
+~~~powershell
+& $python -m sim.verify_mvp results/mvp --check-docs --dashboard
+if ($LASTEXITCODE) { throw 'Preserve the existing matrix and investigate the mismatch' }
+& $python -m scripts.verify_release --reference-routes $routes --preflight-only
+if ($LASTEXITCODE) { throw 'Inspect the preflight evidence' }
+~~~
+
+The paired normal comparison uses seeds 100 through 109 and full drain.
+The separate 600-second live run uses the approved 300-vehicle seed 102 route.
+These populations are different. The demo verifier prefers a reference
+under results/demo-reference/<HEAD>/normal_vyro_seed102. The legacy location
+remains available only subject to the same revision, input and trip checks.
+Never edit old metadata. To create a missing reference with the existing inputs,
+use a fresh output directory and retain the original reference alongside it.
+
+~~~powershell
+$revision = git rev-parse HEAD
+if ($LASTEXITCODE) { throw 'Cannot identify revision' }
+$output = "results/demo-reference/$revision"
+if (Test-Path -LiteralPath $output) { throw 'Reference directory already exists. Preserve and inspect it.' }
+& $python sim/experiment_runner.py --policy vyro --scenario normal --seed 102 --end 1800 --routes $routes --additional-files sim/plans/yerevan_v0_webster.add.xml --output $output
+if ($LASTEXITCODE) { throw 'Reference run failed' }
+~~~
+
+For a new checkout with **no existing results/mvp** and approved unchanged
+inputs, generate the matrix before verification. If an old matrix exists,
+retain its full directory and arrange a separate approved output location.
+Do not overwrite it or reuse another revision's dashboard export.
+
+~~~powershell
+if (Test-Path -LiteralPath results/mvp) { throw 'Preserve existing comparison' }
+& $python sim/run_tuning_matrix.py --scenarios normal --seeds 100 101 102 103 104 105 106 107 108 109 --output results/mvp
+if ($LASTEXITCODE) { throw 'Inspect route and run logs' }
+~~~
+
+### Reading the dashboard
+
+Network, Junction and Analysis share a sticky header. Check the current
+scenario and seed in the header whenever the feed is live. Analysis uses
+the complete saved comparison and labels its own population. The 3D
+control is disabled. All map layers use local data. No map tiles are fetched.
+
+Use Map options to locate a vehicle or signal by ID, switch the road speed
+layer or reset the view. A vehicle symbol follows its reported front position.
+An internal junction position can have no public road ID. Do not infer a
+road speed from that position. The visible viewport is only part of the fleet.
+Stopped markers use speed at or below 0.1 m/s. SUMO also considers positive
+waiting time for its network total. Speed is the mean of up to 60 network
+samples converted to km/h. Use Home, End or arrow keys on a chart. Gaps show
+missing observations. Signal detail links navigate to the matching status
+card. The command history has a separate filter.
+
+During telemetry loss, expect neutral lamps, stale values, an unavailable
+fallback counter and a disabled Start button. The counter after reconnect
+is cumulative. A backend restart returns to stopped fixed mode. Confirm
+fresh data before starting VYRO. Never use diagnostic interruptions for
+uninterrupted parity. Preserve WebSocket text events one JSON message per
+line in arrival order for independent reducer checks. Set VYRO_CAPTURE to
+the absolute path of that private capture before running the dashboard tests.

@@ -184,6 +184,7 @@ export function isCommandLifecycleStatus(
     value.topic === "vyro/v1/controller/ack" &&
     isNonEmptyString(value.command_id) &&
     isNonEmptyString(value.signal_id) &&
+    (value.reason === undefined || typeof value.reason === "string") &&
     COMMAND_LIFECYCLE_STATUSES.some((status) => status === value.status) &&
     isValidTimestamp(value.ts_utc) &&
     hasValidTimestampFields(value)
@@ -205,10 +206,10 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-function isValidTimestamp(value: unknown): boolean {
+export function isValidTimestamp(value: unknown): boolean {
   return (
     typeof value === "string" &&
-    value.endsWith("Z") &&
+    /T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/.test(value) &&
     Number.isFinite(Date.parse(value))
   );
 }
@@ -228,9 +229,9 @@ function isVehicleState(
     value.topic === "vyro/v1/vehicle/state" &&
     hasValidTimestampFields(value) &&
     isNonEmptyString(value.vehicle_id) &&
-    isFiniteNumber(value.latitude) &&
-    isFiniteNumber(value.longitude) &&
-    isFiniteNumber(value.speed_mps) &&
+    isFiniteNumber(value.latitude) && Math.abs(value.latitude) <= 90 &&
+    isFiniteNumber(value.longitude) && Math.abs(value.longitude) <= 180 &&
+    isFiniteNumber(value.speed_mps) && value.speed_mps >= 0 &&
     isFiniteNumber(value.heading_deg) &&
     (value.edge_id === undefined ||
       value.edge_id === null ||
@@ -329,9 +330,10 @@ function isMetricsSnapshot(
   return (
     value.topic === "vyro/v1/metrics/snapshot" &&
     hasValidTimestampFields(value) &&
-    isFiniteNumber(value.vehicle_count) &&
-    isFiniteNumber(value.mean_speed_mps) &&
-    isFiniteNumber(value.stopped_vehicle_count) &&
+    isFiniteNumber(value.vehicle_count) && Number.isInteger(value.vehicle_count) && value.vehicle_count >= 0 &&
+    isFiniteNumber(value.mean_speed_mps) && value.mean_speed_mps >= 0 &&
+    isFiniteNumber(value.stopped_vehicle_count) && Number.isInteger(value.stopped_vehicle_count) &&
+    value.stopped_vehicle_count >= 0 && value.stopped_vehicle_count <= value.vehicle_count &&
     [value.observed_approaches, value.congested_approaches].every(
       (ids) => ids == null || (Array.isArray(ids) && ids.every(isNonEmptyString)),
     ) &&

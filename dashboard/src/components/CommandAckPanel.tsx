@@ -6,7 +6,10 @@ import {
   type CommandStatus,
 } from "../commandStatus";
 import type { TrackedItem } from "../store";
-import type { AckMessage, CommandMessage } from "../types";
+import {
+  isCommandLifecycleStatus, isValidTimestamp,
+  type AckMessage, type CommandMessage, type CommandLifecycleStatus,
+} from "../types";
 
 type CommandHistoryItem = TrackedItem<CommandMessage | AckMessage>;
 
@@ -36,7 +39,7 @@ interface CanonicalAcknowledgement extends CommandAcknowledgement {
 
 interface CommandRow {
   command: CanonicalCommand;
-  status: CommandStatus;
+  status: CommandStatus | CommandLifecycleStatus["status"];
   reason: string;
 }
 
@@ -55,14 +58,6 @@ function isPhase(value: unknown): value is string | number {
   );
 }
 
-function isUtcTimestamp(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.endsWith("Z") &&
-    Number.isFinite(Date.parse(value))
-  );
-}
-
 function isCanonicalCommand(value: unknown): value is CanonicalCommand {
   return (
     isRecord(value) &&
@@ -74,7 +69,7 @@ function isCanonicalCommand(value: unknown): value is CanonicalCommand {
     Number.isFinite(value.hold_s) &&
     value.hold_s > 0 &&
     isNonEmptyString(value.reason) &&
-    isUtcTimestamp(value.ts_utc)
+    isValidTimestamp(value.ts_utc)
   );
 }
 
@@ -92,7 +87,7 @@ function isCanonicalAcknowledgement(
     value.hold_s > 0 &&
     typeof value.applied === "boolean" &&
     isNonEmptyString(value.reason) &&
-    isUtcTimestamp(value.ts_utc)
+    isValidTimestamp(value.ts_utc)
   );
 }
 
@@ -186,6 +181,10 @@ export function CommandAckPanel({
     }
     return [item.value];
   });
+  const lifecycle = new Map<string, CommandLifecycleStatus>();
+  for (const { value } of history) {
+    if (isCommandLifecycleStatus(value)) lifecycle.set(value.command_id, value);
+  }
   const signals = [...new Set(commands.map(({ command }) => command.signal_id))]
     .sort((left, right) => left.localeCompare(right));
   const rows: CommandRow[] = commands
@@ -194,7 +193,9 @@ export function CommandAckPanel({
         (candidate) => candidate.command_id === command.command_id,
       );
       const ageMs = Math.max(0, now - Date.parse(command.ts_utc));
-      const status = getCommandStatus(
+      const event = lifecycle.get(command.command_id);
+      const outcome = event?.signal_id === command.signal_id ? event : undefined;
+      const status = outcome?.status ?? getCommandStatus(
         command.command_id,
         ageMs,
         acknowledgements,
@@ -206,14 +207,14 @@ export function CommandAckPanel({
         reason:
           status === "timeout"
             ? "Acknowledgement timed out"
-            : acknowledgement?.reason ?? command.reason,
+            : outcome?.reason ?? acknowledgement?.reason ?? command.reason,
       };
     })
     .filter(
       ({ command, status }) =>
         (!signalFilter || command.signal_id === signalFilter) &&
         (!onlyRejectedOrTimeout ||
-          status === "rejected" ||
+          status === "rejected" || status === "delayed_rejected" || status === "publish_failed" ||
           status === "timeout"),
     )
     .sort(

@@ -25,7 +25,7 @@ function vehicle(speedMps: number): TrackedItem<VehicleState> {
 }
 
 describe("deriveKpiSummary", () => {
-  it("computes vehicle count, mean speed, and stopped vehicles from the stream", () => {
+  it("computes vehicle count, mean speed, and stopped vehicles from the stream including the bridge threshold", () => {
     const store = createInitialDashboardStore();
     store.vehicles = {
       first: vehicle(0),
@@ -37,7 +37,7 @@ describe("deriveKpiSummary", () => {
     expect(summary).toMatchObject({
       source: "vehicle stream",
       vehicleCount: 3,
-      stoppedVehicleCount: 1,
+      stoppedVehicleCount: 2,
       stale: false,
     });
     expect(summary.meanSpeedKmh).toBeCloseTo(12.12);

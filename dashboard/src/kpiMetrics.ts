@@ -10,6 +10,11 @@ export interface KpiSummary {
   seed: string | number | null;
 }
 
+// The bridge can also observe waiting time. Vehicle packets carry speed only.
+export function stoppedBySpeed(speed: number): boolean {
+  return speed <= 0.1;
+}
+
 function finiteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -71,7 +76,7 @@ export function deriveKpiSummary(
     vehicleCount: vehicles.length,
     meanSpeedKmh:
       meanSpeedMps === null ? null : meanSpeedMps * 3.6,
-    stoppedVehicleCount: speeds.filter((speed) => speed < 0.1).length,
+    stoppedVehicleCount: speeds.filter(stoppedBySpeed).length,
     stale: vehicles.some((item) => isStale(item, now)),
     scenarioLabel: null,
     seed: null,

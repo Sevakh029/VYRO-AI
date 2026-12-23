@@ -13,7 +13,7 @@ from pathlib import Path
 
 from scripts.verify_candidate import PORTS
 from sim.route_checks import check_routes
-from sim.verify_demo import compare
+from sim.verify_demo import compare, demo_reference
 from sim.verify_mvp import INPUTS, ROOT, verify
 
 
@@ -288,7 +288,7 @@ def check_demo(folder: Path, signals: set[str], ref_routes: Path, revision: str)
         routes, INPUTS["network"], count=300, period=2, trips=routes.with_suffix(".trips.xml")
     )
     parity = compare(
-        ROOT / "results/demo-reference/normal_vyro_seed102",
+        demo_reference(ROOT, revision),
         ref_routes,
         routes,
         folder / "tripinfo.xml",
