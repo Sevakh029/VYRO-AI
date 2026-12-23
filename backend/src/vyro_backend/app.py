@@ -1,11 +1,14 @@
 import asyncio
+import json
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from vyro_controller.timing_model import DecisionTreeQueueModel
 
 from .command_bus import AcknowledgementHandler, CommandBus, MQTTCommandPublisher
 from .in_memory_state import InMemoryTrafficState
@@ -42,6 +45,15 @@ mqtt_message_handler = MQTTMessageHandler(
     AcknowledgementHandler(acknowledgement_bus),
 )
 mqtt_subscriber._on_message = mqtt_message_handler
+timing_model_file = os.getenv("VYRO_TIMING_MODEL_FILE")
+timing_model = None
+if timing_model_file:
+    model_document = json.loads(
+        Path(timing_model_file).read_text(encoding="utf-8")
+    )
+    if not isinstance(model_document, dict):
+        raise ValueError("VYRO_TIMING_MODEL_FILE must contain a JSON object")
+    timing_model = DecisionTreeQueueModel.from_dict(model_document)
 acknowledgement_bus.status_callback = lambda status: (
     mqtt_message_handler.broadcast_status(status),
     sqlite_message_logger.log_acknowledgement_status_async(status),
@@ -63,6 +75,7 @@ orchestrator = BackendOrchestrator(
         str(__import__("pathlib").Path(__file__).resolve().parents[3] / "sim" / "signals.json"),
     ),
     decision_logger=sqlite_message_logger.log_decision_async,
+    timing_model=timing_model,
     decision_callback=lambda decision: mqtt_message_handler.broadcast_status(
         {
             **decision,

@@ -18,6 +18,7 @@ from vyro_controller.estimator import estimate_queues
 from vyro_controller.pressure import PhaseWaitTracker
 from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
+from vyro_controller.timing_model import DecisionTreeQueueModel
 
 try:
     from .phase_timing import elapsed_phase_seconds
@@ -32,6 +33,16 @@ class HeadlessMetrics(TypedDict):
     timeLoss: float
     duration: float
     arrived: int
+
+
+TIMING_TRAINING_HORIZON_S = 5
+
+
+def load_timing_model(path: Path) -> DecisionTreeQueueModel:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError("timing model file must contain a JSON object")
+    return DecisionTreeQueueModel.from_dict(document)
 
 
 def _sha256_file(path: Path) -> str:
@@ -96,13 +107,23 @@ def run_headless(
     additional_files: Path | None = None,
     evidence_dir: Path | None = None,
     queue_evaluation_file: Path | None = None,
+    queue_training_file: Path | None = None,
+    timing_model: DecisionTreeQueueModel | None = None,
 ) -> HeadlessMetrics:
-    if policy not in {"fixed", "vyro"}:
-        raise ValueError("policy must be fixed or vyro")
-    if queue_evaluation_file is not None and policy != "vyro":
-        raise ValueError("queue evaluation requires the vyro policy")
+    if policy not in {"fixed", "vyro", "vyro_ai"}:
+        raise ValueError("policy must be fixed, vyro, or vyro_ai")
+    if policy == "vyro_ai" and timing_model is None:
+        raise ValueError("vyro_ai policy requires a trained timing model")
+    if policy != "vyro_ai" and timing_model is not None:
+        raise ValueError("timing_model requires the vyro_ai policy")
+    if queue_evaluation_file is not None and policy == "fixed":
+        raise ValueError("queue evaluation requires an adaptive policy")
+    if queue_training_file is not None and policy != "fixed":
+        raise ValueError("queue training data must be collected with the fixed policy")
     if queue_evaluation_file is not None and queue_evaluation_file.exists():
         raise FileExistsError(f"Refusing to overwrite queue evaluation: {queue_evaluation_file}")
+    if queue_training_file is not None and queue_training_file.exists():
+        raise FileExistsError(f"Refusing to overwrite queue training data: {queue_training_file}")
     if not network_file.is_file():
         raise FileNotFoundError(network_file)
     if not routes_file.is_file():
@@ -152,6 +173,8 @@ def run_headless(
         version = simulation.getVersion()
     try:
         queue_rows: list[tuple[float, str, str, int, int, int]] = []
+        training_rows: list[tuple[int, str, int, int, float, int]] = []
+        pending_training: dict[str, list[tuple[int, int, int, float]]] = {}
         simulation_options = [
             "--net-file",
             str(network_file),
@@ -229,9 +252,12 @@ def run_headless(
                         f"configured signals missing from SUMO: {sorted(missing_signals)}"
                     )
 
-            for _step in range(end_s):
+            if queue_training_file is not None:
+                pending_training = {record["signal_id"]: [] for record in document}
+
+            for step_index in range(1, end_s + 1):
                 simulation.simulationStep()
-                if policy == "vyro":
+                if policy in {"vyro", "vyro_ai"} or queue_training_file is not None:
                     time_s = float(simulation.simulation.getTime())
                     for record in document:
                         signal_id = record["signal_id"]
@@ -253,6 +279,75 @@ def run_headless(
                             )
                             for lane in detector_ids
                         }
+                        if queue_training_file is not None:
+                            phase_config = next(
+                                phase
+                                for phase in config[signal_id].phases
+                                if phase.phase == current
+                            )
+                            queue_count = sum(
+                                counts.get(lane, 0)
+                                for lane in phase_config.detector_ids
+                            )
+                            pending = pending_training[signal_id]
+                            remaining_pending: list[tuple[int, int, int, float]] = []
+                            for (
+                                sample_step,
+                                sample_phase,
+                                sample_queue,
+                                sample_elapsed,
+                            ) in pending:
+                                target_step = (
+                                    sample_step + TIMING_TRAINING_HORIZON_S
+                                )
+                                if target_step == step_index:
+                                    if (
+                                        phase_config.kind == "green"
+                                        and current == sample_phase
+                                    ):
+                                        training_rows.append(
+                                            (
+                                                seed,
+                                                signal_id,
+                                                sample_phase,
+                                                sample_queue,
+                                                sample_elapsed,
+                                                queue_count,
+                                            )
+                                        )
+                                elif target_step > step_index:
+                                    remaining_pending.append(
+                                        (
+                                            sample_step,
+                                            sample_phase,
+                                            sample_queue,
+                                            sample_elapsed,
+                                        )
+                                    )
+                            pending_training[signal_id] = remaining_pending
+                            if phase_config.kind == "green":
+                                pending_training[signal_id].append(
+                                    (
+                                        step_index,
+                                        current,
+                                        queue_count,
+                                        max(elapsed_in_phase, 0.0),
+                                    )
+                                )
+                                if phase_config.max_green_s is None:
+                                    raise ValueError(
+                                        f"signal {signal_id} has no maximum-green "
+                                        "bound for timing-model training"
+                                    )
+                                simulation.trafficlight.setPhaseDuration(
+                                    signal_id,
+                                    max(
+                                        phase_config.max_green_s - elapsed_in_phase,
+                                        0.001,
+                                    ),
+                                )
+                        if policy not in {"vyro", "vyro_ai"}:
+                            continue
                         state = SystemState(
                             intersection_id=signal_id,
                             phase_id=current,
@@ -267,7 +362,13 @@ def run_headless(
                         estimates = (
                             estimate_queues(state) if queue_evaluation_file is not None else {}
                         )
-                        for action in decide(state, config):
+                        for action in decide(
+                            state,
+                            config,
+                            timing_model=(
+                                timing_model if policy == "vyro_ai" else None
+                            ),
+                        ):
                             if action.phase != current:
                                 simulation.trafficlight.setPhase(signal_id, action.phase)
                             simulation.trafficlight.setPhaseDuration(
@@ -339,6 +440,25 @@ def run_headless(
                 )
             )
             writer.writerows(queue_rows)
+    if queue_training_file is not None:
+        if not training_rows:
+            raise RuntimeError(
+                f"SUMO produced no timing-model training rows for seed {seed}"
+            )
+        queue_training_file.parent.mkdir(parents=True, exist_ok=True)
+        with queue_training_file.open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(
+                (
+                    "seed",
+                    "signal_id",
+                    "phase",
+                    "queue_count",
+                    "elapsed_green_s",
+                    "future_queue_count",
+                )
+            )
+            writer.writerows(training_rows)
     return {
         "waiting": waiting,
         "timeLoss": time_loss,
@@ -365,11 +485,15 @@ def main() -> None:
     parser.add_argument("--routes", type=Path, required=True)
     parser.add_argument("--signals", type=Path, default=Path("sim/signals.json"))
     parser.add_argument("--additional-files", type=Path)
-    parser.add_argument("--policy", choices=("fixed", "vyro"), required=True)
+    parser.add_argument("--policy", choices=("fixed", "vyro", "vyro_ai"), required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--end", type=int, default=300)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--timing-model", type=Path)
     args = parser.parse_args()
+    timing_model = (
+        load_timing_model(args.timing_model) if args.timing_model is not None else None
+    )
     metrics = run_headless(
         network_file=args.network,
         routes_file=args.routes,
@@ -378,6 +502,7 @@ def main() -> None:
         seed=args.seed,
         end_s=args.end,
         additional_files=args.additional_files,
+        timing_model=timing_model,
     )
     write_metrics(args.output, metrics)
 

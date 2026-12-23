@@ -5,6 +5,7 @@ from vyro_backend.orchestrator import BackendOrchestrator
 from vyro_backend.schemas import IntersectionState
 from vyro_controller.safety import signal_safety_from_dict
 from vyro_controller.state import Action, SystemState
+from vyro_controller.timing_model import DecisionTreeQueueModel
 from vyro_controller.types import Action as ControllerAction
 
 
@@ -218,8 +219,8 @@ def test_default_controller_runs_real_decide_for_one_configured_signal(monkeypat
     )
     calls = []
 
-    def fake_decide(state, pressure_configs):
-        calls.append((state, pressure_configs))
+    def fake_decide(state, pressure_configs, *, timing_model=None):
+        calls.append((state, pressure_configs, timing_model))
         return [
             Action(
                 intersection_id="signal-1",
@@ -245,11 +246,87 @@ def test_default_controller_runs_real_decide_for_one_configured_signal(monkeypat
     assert publisher.commands[0].phase == 2
     assert publisher.commands[0].reason == "queue_pressure"
     assert len(calls) == 1
+    assert calls[0][2] is None
     assert len(logged) == 1
     assert logged[0]["pressure_per_phase"] == {"0": 9.0, "1": 9.0}
     assert logged[0]["decisions"][0]["action"]["phase_id"] == 2
     assert broadcast[0]["pressure_per_phase"] == logged[0]["pressure_per_phase"]
     assert broadcast[0]["decisions"][0]["action"]["phase_id"] == 2
+
+
+def test_default_controller_uses_configured_timing_model() -> None:
+    traffic = InMemoryTrafficState()
+    traffic.receive_intersection(
+        IntersectionState(
+            intersection_id="signal-1",
+            phase_id=0,
+            time_in_phase_s=12,
+            detector_counts={"north": 1},
+            timestamp=datetime.now(UTC),
+        )
+    )
+    config = signal_safety_from_dict(
+        {
+            "signal_id": "signal-1",
+            "phases": [
+                {
+                    "phase": 0,
+                    "kind": "green",
+                    "minimum_green_s": 10,
+                    "yellow_s": 0,
+                    "all_red_s": 0,
+                    "detectors": ["north"],
+                },
+                {
+                    "phase": 1,
+                    "kind": "yellow",
+                    "minimum_green_s": 4,
+                    "yellow_s": 4,
+                    "all_red_s": 0,
+                },
+                {
+                    "phase": 2,
+                    "kind": "all_red",
+                    "minimum_green_s": 2,
+                    "yellow_s": 0,
+                    "all_red_s": 2,
+                },
+            ],
+            "yellow_phase": 1,
+            "all_red_phase": 2,
+            "max_wait_s": 120,
+            "max_green_s": 20,
+        }
+    )
+    model = DecisionTreeQueueModel.from_dict(
+        {
+            "format_version": 1,
+            "features": ["queue_count", "elapsed_green_s"],
+            "target": "future_queue_count",
+            "horizon_s": 5,
+            "tree": {
+                "children_left": [-1],
+                "children_right": [-1],
+                "feature": [-2],
+                "threshold": [-2],
+                "value": [2],
+            },
+        }
+    )
+    publisher = FakePublisher()
+    orchestrator = BackendOrchestrator(
+        traffic,
+        publisher,
+        signal_configs={"signal-1": config},
+        timing_model=model,
+    )
+
+    commands = orchestrator.tick()
+
+    assert len(commands) == 1
+    assert publisher.commands[0].phase == 0
+    assert publisher.commands[0].hold_s == 5
+    assert publisher.commands[0].reason == "ai_predicted_queue"
 
 
 def test_logged_pressure_is_phase_specific_not_total_aggregate() -> None:

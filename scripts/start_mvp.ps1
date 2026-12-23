@@ -130,6 +130,11 @@ if (-not $env:MQTT_HOST) { $env:MQTT_HOST = "127.0.0.1" }
 if (-not $env:MQTT_PORT) { $env:MQTT_PORT = "1884" }
 $env:PYTHONPATH = "$root\backend\src;$root\controller\src;$env:PYTHONPATH"
 
+& python -c "from paho.mqtt.client import Client; from pydantic import BaseModel; from websockets.sync.client import connect; from vyro_backend.schemas import VehicleState"
+if ($LASTEXITCODE -ne 0) {
+    throw "MVP Python dependencies are missing. Install them with: python -m pip install -e '.[backend,sim]'"
+}
+
 $configPath = Join-Path $root "sim\demo_mvp.json"
 if (-not (Test-Path $configPath)) { throw "Approved demo config missing: $configPath" }
 $demo = Get-Content $configPath -Raw | ConvertFrom-Json

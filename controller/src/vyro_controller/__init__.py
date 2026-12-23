@@ -20,6 +20,7 @@ from vyro_controller.safety import (
 )
 from vyro_controller.seeds import HELD_OUT_SEEDS, TUNING_SEEDS
 from vyro_controller.state import Action, SystemState
+from vyro_controller.timing_model import DecisionTreeQueueModel
 from vyro_controller.types import Action as ConfigAction
 from vyro_controller.types import (
     PhaseConfig,
@@ -39,6 +40,7 @@ __all__ = [
     "Action",
     "ConfigAction",
     "CongestionDetector",
+    "DecisionTreeQueueModel",
     "GreenSplit",
     "PhaseConfig",
     "PhaseFlow",

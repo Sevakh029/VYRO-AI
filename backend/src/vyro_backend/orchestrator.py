@@ -4,7 +4,7 @@ import math
 import threading
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from vyro_controller.command_guard import validate_command
 from vyro_controller.decide import decide
@@ -14,6 +14,7 @@ from vyro_controller.safety import SignalSafety, signal_safety_from_dict
 from vyro_controller.state import Action as StateAction
 from vyro_controller.state import SystemState
 from vyro_controller.sumo_config import adapt_sumo_signal_records
+from vyro_controller.timing_model import DecisionTreeQueueModel
 from vyro_controller.types import Action as ControllerAction
 from vyro_controller.types import SignalConfig, parse_signals_config
 
@@ -98,8 +99,8 @@ def _hold_current_phase(state: SystemState) -> StateAction:
 
 def _pressure_configs_from_safety(
     signal_configs: dict[str, SignalSafety],
-) -> dict[str, object]:
-    signals: dict[str, object] = {}
+) -> dict[str, Any]:
+    signals: dict[str, Any] = {}
     for signal_id, config in signal_configs.items():
         phases: dict[str, object] = {}
         for phase in config.phases:
@@ -157,6 +158,7 @@ class BackendOrchestrator:
         decision_logger: Callable[[dict[str, object]], object] | None = None,
         decision_callback: Callable[[dict[str, object]], object] | None = None,
         signal_configs: dict[str, SignalSafety] | None = None,
+        timing_model: DecisionTreeQueueModel | None = None,
     ) -> None:
         if interval_s <= 0:
             raise ValueError("interval_s must be positive")
@@ -185,7 +187,14 @@ class BackendOrchestrator:
                 signal_config_path
             )
         if controller is _hold_current_phase and self.signal_configs:
-            self.controller = lambda state: decide(state, pressure_configs)
+            if timing_model is None:
+                self.controller = lambda state: decide(state, pressure_configs)
+            else:
+                self.controller = lambda state: decide(
+                    state,
+                    pressure_configs,
+                    timing_model=timing_model,
+                )
         self.pressure_configs: dict[str, SignalConfig] = pressure_configs
         self.phase_wait_tracker = PhaseWaitTracker(
             max_elapsed_s=max(interval_s * 2, 1.0)
@@ -200,7 +209,7 @@ class BackendOrchestrator:
     @staticmethod
     def _load_signal_configs(
         path: str | None,
-    ) -> tuple[dict[str, SignalSafety], dict[str, object]]:
+    ) -> tuple[dict[str, SignalSafety], dict[str, SignalConfig]]:
         if path is None:
             return {}, {}
         with open(path, encoding="utf-8") as config_file:

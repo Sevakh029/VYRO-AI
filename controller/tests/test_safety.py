@@ -82,3 +82,16 @@ def test_green_hold_is_rejected_at_maximum_green_cap() -> None:
 
     assert not decision.accepted
     assert decision.reason == "maximum green duration exceeded"
+
+
+def test_green_hold_cannot_extend_past_maximum_green_cap() -> None:
+    state = SystemState("signal-1", 0, 115, {}, TIMESTAMP)
+
+    decision = validate_action(
+        Action("signal-1", 0, "hold", TIMESTAMP, hold_s=6),
+        state,
+        config(),
+    )
+
+    assert not decision.accepted
+    assert decision.reason == "maximum green duration would be exceeded"

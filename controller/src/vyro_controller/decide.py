@@ -4,9 +4,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from vyro_controller.pressure import PressureController
+from vyro_controller.pressure import PressureController, weighted_queue_pressure
 from vyro_controller.safety import apply_safety, is_allowed_phase
 from vyro_controller.state import SystemState
+from vyro_controller.timing_model import DecisionTreeQueueModel
 from vyro_controller.types import Action, SignalConfig
 
 
@@ -55,8 +56,9 @@ def decide(
     state: SystemState | Mapping[str, Any],
     config: SignalConfig | dict[str, SignalConfig] | None = None,
     switching_penalty: float = 0.0,
+    timing_model: DecisionTreeQueueModel | None = None,
 ) -> list[Action]:
-    """Select a pressure phase and pass every returned action through safety."""
+    """Select a phase, optionally forecast demand, and pass actions through safety."""
     if config is None:
         return []
     system_state = _as_system_state(state)
@@ -92,16 +94,39 @@ def decide(
             if safe_phase == system_state.phase_id
             else max(phase.min_green_s, 0.001)
         )
+        reason = (
+            candidate.reason
+            if safe_phase != system_state.phase_id
+            else "hold_current_phase"
+        )
+        if (
+            timing_model is not None
+            and safe_phase == system_state.phase_id
+            and phase.kind == "green"
+            and phase.max_green_s is not None
+            and phase.min_green_s <= system_state.time_in_phase_s < phase.max_green_s
+        ):
+            queue_count = weighted_queue_pressure(
+                system_state.detector_counts,
+                None,
+                phase.detector_ids,
+            )
+            predicted_queue = timing_model.predict(
+                queue_count,
+                system_state.time_in_phase_s,
+            )
+            if predicted_queue >= 0.5:
+                hold_s = min(
+                    timing_model.horizon_s,
+                    phase.max_green_s - system_state.time_in_phase_s,
+                )
+                reason = "ai_predicted_queue"
         actions.append(
             Action(
                 signal_id=system_state.intersection_id,
                 phase=safe_phase,
                 hold_s=hold_s,
-                reason=(
-                    candidate.reason
-                    if safe_phase != system_state.phase_id
-                    else "hold_current_phase"
-                ),
+                reason=reason,
             )
         )
     return actions

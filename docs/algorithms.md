@@ -69,3 +69,24 @@ Approach vehicle counts retain their original meaning. The live controller
 waits for fresh observations from configured signals. On timeout only
 updated signals are considered. The bridge checks safety again before
 applying queued commands and advancing SUMO.
+
+## Optional learned green timing
+
+The controller can load an offline-trained decision-tree regressor that predicts
+the current green phase's queue five seconds ahead from only its observed queue
+count and elapsed green time. If the prediction is at least half a vehicle, it
+requests a five-second green review interval. Repeated fresh observations can
+extend service, but the trusted minimum-green, maximum-green, and yellow/all-red
+checks remain authoritative. If the model is not configured, the existing
+pressure controller runs unchanged.
+
+`python sim/train_timing_model.py` collects training labels from future SUMO queue
+observations while exercising green phases up to their configured maximum on
+training seeds 200-204, fits the tree, and evaluates fixed,
+pressure, and model-assisted timing on `TUNING_SEEDS` (100-109). It does not use
+the held-out seeds. The simulator is permitted to provide future queue labels
+during training only; runtime inference receives detector counts and phase time
+through the controller API and has no simulator dependency. The model and
+training data are experimental artifacts, not evidence that the synthetic
+network or demand represents a real intersection. Review the paired evaluation
+metrics before enabling it in the backend with `VYRO_TIMING_MODEL_FILE`.

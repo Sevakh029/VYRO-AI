@@ -2,11 +2,17 @@
 
 ## MVP demo
 
-Set `SUMO_HOME` and Docker `.env` credentials, then run:
+Install the host-side Python dependencies, set `SUMO_HOME` and Docker `.env`
+credentials, then run:
 
 ```powershell
+python -m pip install -e ".[backend,sim]"
 scripts\start_mvp.ps1
 ```
+
+The startup script checks these imports before starting the demo. This installs
+the backend dependencies used by the full smoke check as well as the SUMO
+simulation dependencies used by route generation and the bridge.
 
 The script reads `sim/demo_mvp.json`, which freezes the normal scenario,
 VYRO policy, seed 102, and a 600-second run. It generates the routes, starts

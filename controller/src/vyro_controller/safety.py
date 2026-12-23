@@ -155,6 +155,11 @@ def validate_action(
     if action.phase_id == state.phase_id:
         if target.kind == "green" and state.time_in_phase_s >= config.max_green_s:
             return SafetyDecision(False, "maximum green duration exceeded")
+        if (
+            target.kind == "green"
+            and state.time_in_phase_s + action.hold_s > config.max_green_s
+        ):
+            return SafetyDecision(False, "maximum green duration would be exceeded")
         return SafetyDecision(True, "hold current phase")
     if current.allowed_next is not None:
         if action.phase_id not in current.allowed_next:
