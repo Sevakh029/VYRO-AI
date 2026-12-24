@@ -10,6 +10,7 @@ flowchart TD
     A <-->|"Observations and decisions"| C["Estimator, controller and safety checks"]
     A --> L[("SQLite")]
     A <-->|"HTTP and WebSocket"| D["Dashboard via nginx or Vite"]
+    A -. "optional local, advisory-only inference" .-> AI["Ollama LLM"]
 ```
 
 The bridge calculates approach speeds and publishes a vehicle advisory on entry
@@ -18,6 +19,10 @@ a successful matching SUBACK. MQTT credentials stay in the services. Vite
 and nginx forward the dashboard's same-origin /api and /ws requests.
 The API and dashboard are local demonstration services without user logins.
 Keep all published ports restricted to loopback.
+
+The optional Ollama advisor receives fresh aggregate observed queue counts only.
+It returns a constrained congestion label and a signal to review; it cannot
+publish commands and is not connected to the controller decision path.
 
 The orchestrator waits for a new observation from each configured signal.
 On timeout it processes only the fresh subset. Delayed intersection and
@@ -47,6 +52,7 @@ health and the live seed before starting VYRO again.
 | Controller phase selection | P2 | Python | pressure policy, starvation tracking, and configurable maximum-green cap implemented |
 | Safety validation and preemption coordination | P2/P3 | Python | phase/minimum-green/transition validation implemented; preemption simulated |
 | Congestion advisory agent | P3 | Python | runs in the simulation bridge |
+| Local LLM traffic advisor | P2/P3 | Ollama / Python | optional, advisory-only; never selects or applies signal commands |
 | SQLite message logging | P3 | Python / SQLite | implemented |
 | React dashboard and network map | P4 | JavaScript / TypeScript / React | implemented |
 

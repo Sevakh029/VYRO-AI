@@ -52,5 +52,40 @@ drop from the map after fifteen seconds. Check the signal labels and
 fresh KPI feed even when the WebSocket says Live. That label reports a
 socket connection. A broker interruption can still stop telemetry.
 
+### Optional local LLM traffic advisory
+
+The backend can ask a local Ollama model to classify fresh aggregate queue
+counts. The response is informational only: it contains a congestion label
+and a signal to review, has no phase/timing/command fields, and is never passed
+to the controller. No vehicle identifiers or raw traffic messages are sent to
+the model. The endpoint rejects stale or missing detector data.
+
+Install Ollama locally and pull the small default model:
+
+```powershell
+ollama pull llama3.2:1b
+```
+
+In the project `.env`, configure the Ollama server URL and model. For Docker
+Desktop on Windows, use the host gateway URL:
+
+```text
+VYRO_LLM_ADVISOR_URL=http://host.docker.internal:11434
+VYRO_LLM_ADVISOR_MODEL=llama3.2:1b
+```
+
+For a backend running directly on the host, use
+`http://127.0.0.1:11434` instead. Recreate/restart the backend after changing
+these settings. The model stays disabled when the URL is unset. Check
+`GET /health` for `llm_advisor_configured`, then request an advisory:
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/ai/advisory -Method Post
+```
+
+The local model may take time to load on its first request. If Ollama is
+unavailable or returns an invalid response, the endpoint reports an error and
+the traffic controller continues to use its existing policy unaffected.
+
 [Candidate checks](candidate-checks.md) cover the presentation procedure,
 scope of each recovery test, backups and second-machine verification.

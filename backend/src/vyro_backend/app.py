@@ -1,11 +1,13 @@
 import asyncio
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from vyro_controller.timing_model import DecisionTreeQueueModel
@@ -13,12 +15,18 @@ from vyro_controller.timing_model import DecisionTreeQueueModel
 from .command_bus import AcknowledgementHandler, CommandBus, MQTTCommandPublisher
 from .in_memory_state import InMemoryTrafficState
 from .latency import LatencyHistogram
+from .llm_advisor import (
+    AdvisorUnavailableError,
+    LocalOllamaAdvisor,
+    TrafficAdvisory,
+)
 from .message_handler import MQTTMessageHandler
 from .mqtt_subscriber import MQTTSubscriber
 from .orchestrator import BackendOrchestrator
 from .sqlite_logger import SQLiteMessageLogger
 from .websocket_manager import WebSocketManager
 
+logger = logging.getLogger(__name__)
 websocket_manager = WebSocketManager()
 traffic_state = InMemoryTrafficState()
 command_latency = LatencyHistogram()
@@ -54,6 +62,15 @@ if timing_model_file:
     if not isinstance(model_document, dict):
         raise ValueError("VYRO_TIMING_MODEL_FILE must contain a JSON object")
     timing_model = DecisionTreeQueueModel.from_dict(model_document)
+llm_advisor_url = os.getenv("VYRO_LLM_ADVISOR_URL")
+llm_advisor = (
+    LocalOllamaAdvisor(
+        llm_advisor_url,
+        model=os.getenv("VYRO_LLM_ADVISOR_MODEL", "llama3.2:1b"),
+    )
+    if llm_advisor_url
+    else None
+)
 acknowledgement_bus.status_callback = lambda status: (
     mqtt_message_handler.broadcast_status(status),
     sqlite_message_logger.log_acknowledgement_status_async(status),
@@ -121,11 +138,42 @@ class ScenarioRequest(BaseModel):
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
+async def health() -> dict[str, str | bool]:
     return {
         "status": "ok",
         "mqtt_connected": str(mqtt_subscriber.ready).lower(),
+        "timing_model_loaded": timing_model is not None,
+        "llm_advisor_configured": llm_advisor is not None,
     }
+
+
+@app.post("/ai/advisory", response_model=TrafficAdvisory)
+async def ai_advisory() -> TrafficAdvisory:
+    if llm_advisor is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Local AI advisor is not configured",
+        )
+    now = datetime.now(UTC)
+    observations: list[tuple[str, int]] = []
+    for signal_id, state in traffic_state.latest_intersections().items():
+        age_s = (now - state.timestamp).total_seconds()
+        counts = state.lane_queue_counts or state.detector_counts
+        if -1 <= age_s <= 5 and counts:
+            observations.append((signal_id, sum(counts.values())))
+    if not observations:
+        raise HTTPException(
+            status_code=409,
+            detail="No fresh detector-count observations are available",
+        )
+    try:
+        return await asyncio.to_thread(llm_advisor.advise, observations)
+    except AdvisorUnavailableError as exc:
+        logger.exception("Local AI advisor request failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Local AI advisor did not return a valid advisory",
+        ) from exc
 
 
 @app.get("/state")

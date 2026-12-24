@@ -22,6 +22,11 @@ def test_compose_starts_authenticated_mosquitto_before_backend() -> None:
         "11144080253,11144080256,11144080257,11282037248,12133698754,"
         "12133698755,12133698756,12133698757,3835488429}"
     ) in compose
+    assert "VYRO_LLM_ADVISOR_URL: ${VYRO_LLM_ADVISOR_URL:-}" in compose
+    assert (
+        "VYRO_LLM_ADVISOR_MODEL: ${VYRO_LLM_ADVISOR_MODEL:-llama3.2:1b}"
+        in compose
+    )
     backend_dockerfile = (PROJECT_ROOT / "backend" / "Dockerfile").read_text(
         encoding="utf-8"
     )

@@ -9,6 +9,8 @@ def test_health_endpoint() -> None:
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
     assert response.json()["mqtt_connected"] in ("true", "false")
+    assert response.json()["timing_model_loaded"] in (True, False)
+    assert response.json()["llm_advisor_configured"] in (True, False)
 
 
 def test_dashboard_origin_is_allowed_by_cors() -> None:
